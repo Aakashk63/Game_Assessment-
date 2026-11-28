@@ -1,0 +1,219 @@
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { buildQuestionDeck } from '../engine/tugEngine.ts';
+import type { AttemptRecord, MultiplayerRoom, TugSettings } from '../types/game.ts';
+
+const supabaseUrl = import.meta.env?.VITE_SUPABASE_URL as string | undefined;
+const supabaseAnonKey = import.meta.env?.VITE_SUPABASE_ANON_KEY as string | undefined;
+
+export const supabase: SupabaseClient | null =
+  supabaseUrl && supabaseAnonKey ? createClient(supabaseUrl, supabaseAnonKey) : null;
+
+const ROOM_STORAGE_PREFIX = 'edugames_room_';
+const CHANNEL_NAME = 'edugames_multiplayer_sync';
+
+export function getOrCreateOnlinePlayerId(): string {
+  const key = 'edugames_online_player_id';
+  const store = typeof window !== 'undefined' && window.sessionStorage ? window.sessionStorage : localStorage;
+  const existing = store.getItem(key);
+  if (existing) return existing;
+  const id = `player-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  store.setItem(key, id);
+  return id;
+}
+
+export function generateRoomCode(): string {
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+function saveLocalRoom(room: MultiplayerRoom) {
+  localStorage.setItem(`${ROOM_STORAGE_PREFIX}${room.room_code}`, JSON.stringify(room));
+  if (typeof BroadcastChannel !== 'undefined') {
+    const bc = new BroadcastChannel(CHANNEL_NAME);
+    bc.postMessage(room);
+    bc.close();
+  }
+}
+
+function loadLocalRoom(roomCode: string): MultiplayerRoom | null {
+  const raw = localStorage.getItem(`${ROOM_STORAGE_PREFIX}${roomCode}`);
+  return raw ? (JSON.parse(raw) as MultiplayerRoom) : null;
+}
+
+export const roomService = {
+  isCloudEnabled(): boolean {
+    return supabase !== null;
+  },
+
+  async createRoom(hostId: string, hostName: string, settings: TugSettings): Promise<MultiplayerRoom> {
+    const roomCode = generateRoomCode();
+    const deck = buildQuestionDeck(settings, 40);
+    const room: MultiplayerRoom = {
+      room_code: roomCode,
+      host_player_id: hostId,
+      guest_player_id: null,
+      host_name: hostName.trim() || 'Player 1',
+      guest_name: null,
+      status: 'waiting',
+      score_a: 0,
+      score_b: 0,
+      winner: null,
+      settings,
+      current_question_a: deck[0] ?? null,
+      current_question_b: deck[1] ?? deck[0] ?? null,
+      attempts: [],
+      started_at: null,
+      updated_at: new Date().toISOString(),
+    };
+
+    if (supabase) {
+      const { data, error } = await supabase
+        .from('multiplayer_rooms')
+        .insert(room)
+        .select()
+        .single();
+      if (error) throw new Error(error.message);
+      return data as MultiplayerRoom;
+    }
+
+    saveLocalRoom(room);
+    return room;
+  },
+
+  async getRoom(roomCode: string): Promise<MultiplayerRoom | null> {
+    if (supabase) {
+      const { data, error } = await supabase
+        .from('multiplayer_rooms')
+        .select('*')
+        .eq('room_code', roomCode)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      return (data as MultiplayerRoom | null) ?? null;
+    }
+    return loadLocalRoom(roomCode);
+  },
+
+  async joinRoom(roomCode: string, guestId: string, guestName: string): Promise<MultiplayerRoom> {
+    const existing = await this.getRoom(roomCode);
+    if (!existing) throw new Error('Room not found. Check the 6-digit code.');
+    if (existing.status === 'abandoned') throw new Error('This room has been closed.');
+    if (existing.guest_player_id && existing.guest_player_id !== guestId && existing.host_player_id !== guestId) {
+      throw new Error('Room is already full.');
+    }
+
+    const updated: MultiplayerRoom = {
+      ...existing,
+      guest_player_id: existing.host_player_id === guestId ? existing.guest_player_id : guestId,
+      guest_name: existing.host_player_id === guestId ? existing.guest_name : guestName.trim() || 'Player 2',
+      status: existing.host_player_id === guestId ? existing.status : 'playing',
+      started_at: existing.started_at ?? new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+
+    if (supabase) {
+      const { data, error } = await supabase
+        .from('multiplayer_rooms')
+        .update(updated)
+        .eq('room_code', roomCode)
+        .select()
+        .single();
+      if (error) throw new Error(error.message);
+      return data as MultiplayerRoom;
+    }
+
+    saveLocalRoom(updated);
+    return updated;
+  },
+
+  async updateRoom(roomCode: string, patch: Partial<MultiplayerRoom>): Promise<MultiplayerRoom | null> {
+    const current = await this.getRoom(roomCode);
+    if (!current) return null;
+    const next: MultiplayerRoom = {
+      ...current,
+      ...patch,
+      updated_at: new Date().toISOString(),
+    };
+
+    if (supabase) {
+      const { data, error } = await supabase
+        .from('multiplayer_rooms')
+        .update(next)
+        .eq('room_code', roomCode)
+        .select()
+        .single();
+      if (error) throw new Error(error.message);
+      return data as MultiplayerRoom;
+    }
+
+    saveLocalRoom(next);
+    return next;
+  },
+
+  async recordAttempt(
+    roomCode: string,
+    team: 'TEAM_A' | 'TEAM_B',
+    attempt: AttemptRecord,
+    nextQuestion: MultiplayerRoom['current_question_a'],
+    targetScore: number
+  ): Promise<MultiplayerRoom | null> {
+    const current = await this.getRoom(roomCode);
+    if (!current || current.status !== 'playing') return current;
+
+    const scoreA = team === 'TEAM_A' && attempt.isCorrect ? current.score_a + 1 : current.score_a;
+    const scoreB = team === 'TEAM_B' && attempt.isCorrect ? current.score_b + 1 : current.score_b;
+
+    let winner: MultiplayerRoom['winner'] = null;
+    let status: MultiplayerRoom['status'] = current.status;
+    if (scoreA - scoreB >= targetScore) {
+      winner = 'TEAM_A';
+      status = 'finished';
+    } else if (scoreB - scoreA >= targetScore) {
+      winner = 'TEAM_B';
+      status = 'finished';
+    }
+
+    return this.updateRoom(roomCode, {
+      score_a: scoreA,
+      score_b: scoreB,
+      winner,
+      status,
+      attempts: [...current.attempts, attempt],
+      ...(team === 'TEAM_A' ? { current_question_a: nextQuestion } : { current_question_b: nextQuestion }),
+    });
+  },
+
+  subscribeRoom(roomCode: string, onUpdate: (room: MultiplayerRoom) => void): () => void {
+    if (supabase) {
+      const channel = supabase
+        .channel(`room-${roomCode}`)
+        .on(
+          'postgres_changes',
+          { event: 'UPDATE', schema: 'public', table: 'multiplayer_rooms', filter: `room_code=eq.${roomCode}` },
+          (payload) => onUpdate(payload.new as MultiplayerRoom)
+        )
+        .subscribe();
+      return () => {
+        supabase.removeChannel(channel);
+      };
+    }
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === `${ROOM_STORAGE_PREFIX}${roomCode}` && e.newValue) {
+        onUpdate(JSON.parse(e.newValue) as MultiplayerRoom);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+
+    let bc: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      bc = new BroadcastChannel(CHANNEL_NAME);
+      bc.onmessage = (e: MessageEvent<MultiplayerRoom>) => {
+        if (e.data?.room_code === roomCode) onUpdate(e.data);
+      };
+    }
+
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      bc?.close();
+    };
+  },
+};

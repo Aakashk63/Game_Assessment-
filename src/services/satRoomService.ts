@@ -1,0 +1,500 @@
+import { SAT_QUESTIONS } from '../data/satQuestions.ts';
+import { evaluateAnswerLocally } from '../engine/satEvaluator.ts';
+import {
+  balanceTeams,
+  chooseBalancedTeam,
+  computeTeamStanding,
+  determineWinningTeam,
+  POINTS_PER_CORRECT_ANSWER,
+  QUESTION_DURATION_SECONDS,
+} from '../engine/satMultiplayerEngine.ts';
+import type {
+  CharacterId,
+  SatBattleRoom,
+  SatOptionLetter,
+  SatParticipant,
+  SatRoomSubmission,
+  SatTeamId,
+} from '../types/game.ts';
+import { generateRoomCode, supabase } from './roomService.ts';
+
+const SAT_ROOM_PREFIX = 'edugames_sat_room_';
+const SAT_SUB_PREFIX = 'edugames_sat_sub_';
+const SAT_CHANNEL_NAME = 'edugames_sat_battle_sync';
+
+function collectLocalSubmissions(roomCode: string, baseSubmissions: SatRoomSubmission[]): SatRoomSubmission[] {
+  if (typeof window === 'undefined') return baseSubmissions;
+  const map = new Map<string, SatRoomSubmission>();
+  for (const s of baseSubmissions) {
+    map.set(`${s.questionId}:${s.playerId}`, s);
+  }
+  const prefix = `${SAT_SUB_PREFIX}${roomCode}_`;
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (key && key.startsWith(prefix)) {
+      try {
+        const sub = JSON.parse(localStorage.getItem(key) || '') as SatRoomSubmission;
+        map.set(`${sub.questionId}:${sub.playerId}`, sub);
+      } catch {
+        // ignore malformed entry
+      }
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.submittedAt - b.submittedAt);
+}
+
+function saveLocalSatRoom(room: SatBattleRoom) {
+  if (typeof window === 'undefined') return;
+  const mergedSubmissions = collectLocalSubmissions(room.roomCode, room.submissions);
+  const blue = computeTeamStanding('BLUE', room.participants, mergedSubmissions);
+  const orange = computeTeamStanding('ORANGE', room.participants, mergedSubmissions);
+  const hydrated: SatBattleRoom = {
+    ...room,
+    submissions: mergedSubmissions,
+    blueEnergy: blue.energyPercent,
+    orangeEnergy: orange.energyPercent,
+    blueScore: blue.normalizedScore,
+    orangeScore: orange.normalizedScore,
+  };
+  localStorage.setItem(`${SAT_ROOM_PREFIX}${room.roomCode}`, JSON.stringify(hydrated));
+  if (typeof BroadcastChannel !== 'undefined') {
+    const bc = new BroadcastChannel(SAT_CHANNEL_NAME);
+    bc.postMessage(hydrated);
+    bc.close();
+  }
+}
+
+function loadLocalSatRoom(roomCode: string): SatBattleRoom | null {
+  if (typeof window === 'undefined') return null;
+  const raw = localStorage.getItem(`${SAT_ROOM_PREFIX}${roomCode}`);
+  if (!raw) return null;
+  const room = JSON.parse(raw) as SatBattleRoom;
+  const mergedSubmissions = collectLocalSubmissions(roomCode, room.submissions);
+  const blue = computeTeamStanding('BLUE', room.participants, mergedSubmissions);
+  const orange = computeTeamStanding('ORANGE', room.participants, mergedSubmissions);
+  return {
+    ...room,
+    submissions: mergedSubmissions,
+    blueEnergy: blue.energyPercent,
+    orangeEnergy: orange.energyPercent,
+    blueScore: blue.normalizedScore,
+    orangeScore: orange.normalizedScore,
+  };
+}
+
+function toDbRow(room: SatBattleRoom) {
+  return {
+    room_code: room.roomCode,
+    host_player_id: room.hostPlayerId,
+    status: room.status,
+    current_question_index: room.currentQuestionIndex,
+    question_started_at: room.questionStartedAt,
+    question_duration_seconds: room.questionDurationSeconds,
+    countdown_ends_at: room.countdownEndsAt,
+    participants: room.participants,
+    submissions: room.submissions,
+    blue_energy: room.blueEnergy,
+    orange_energy: room.orangeEnergy,
+    blue_score: room.blueScore,
+    orange_score: room.orangeScore,
+    winner_team: room.winnerTeam,
+    started_at: room.startedAt ? new Date(room.startedAt).toISOString() : null,
+    finished_at: room.finishedAt ? new Date(room.finishedAt).toISOString() : null,
+    updated_at: new Date(room.updatedAt).toISOString(),
+  };
+}
+
+function fromDbRow(row: Record<string, unknown>): SatBattleRoom {
+  return {
+    roomCode: String(row.room_code),
+    hostPlayerId: String(row.host_player_id),
+    status: row.status as SatBattleRoom['status'],
+    currentQuestionIndex: Number(row.current_question_index ?? 0),
+    questionStartedAt: row.question_started_at ? Number(row.question_started_at) : null,
+    questionDurationSeconds: Number(row.question_duration_seconds ?? QUESTION_DURATION_SECONDS),
+    countdownEndsAt: row.countdown_ends_at ? Number(row.countdown_ends_at) : null,
+    participants: (row.participants as SatParticipant[]) ?? [],
+    submissions: (row.submissions as SatRoomSubmission[]) ?? [],
+    blueEnergy: Number(row.blue_energy ?? 0),
+    orangeEnergy: Number(row.orange_energy ?? 0),
+    blueScore: Number(row.blue_score ?? 0),
+    orangeScore: Number(row.orange_score ?? 0),
+    winnerTeam: (row.winner_team as SatBattleRoom['winnerTeam']) ?? null,
+    startedAt: row.started_at ? new Date(String(row.started_at)).getTime() : null,
+    finishedAt: row.finished_at ? new Date(String(row.finished_at)).getTime() : null,
+    updatedAt: row.updated_at ? new Date(String(row.updated_at)).getTime() : Date.now(),
+  };
+}
+
+async function persistSatRoom(room: SatBattleRoom): Promise<SatBattleRoom> {
+  const stamped: SatBattleRoom = { ...room, updatedAt: Date.now() };
+  if (supabase) {
+    const { data, error } = await supabase
+      .from('sat_battle_rooms')
+      .upsert(toDbRow(stamped), { onConflict: 'room_code' })
+      .select()
+      .single();
+    if (!error && data) {
+      return fromDbRow(data as Record<string, unknown>);
+    }
+  }
+  saveLocalSatRoom(stamped);
+  return stamped;
+}
+
+export const satRoomService = {
+  async createRoom(
+    hostPlayerId: string,
+    studentName: string,
+    characterId: CharacterId
+  ): Promise<SatBattleRoom> {
+    const roomCode = generateRoomCode();
+    const now = Date.now();
+    const hostParticipant: SatParticipant = {
+      playerId: hostPlayerId,
+      studentName,
+      characterId,
+      teamId: 'BLUE',
+      isHost: true,
+      isReady: true,
+      connected: true,
+      joinedAt: now,
+      lastSeenAt: now,
+    };
+
+    const room: SatBattleRoom = {
+      roomCode,
+      hostPlayerId,
+      status: 'lobby',
+      currentQuestionIndex: 0,
+      questionStartedAt: null,
+      questionDurationSeconds: QUESTION_DURATION_SECONDS,
+      countdownEndsAt: null,
+      participants: [hostParticipant],
+      submissions: [],
+      blueEnergy: 0,
+      orangeEnergy: 0,
+      blueScore: 0,
+      orangeScore: 0,
+      winnerTeam: null,
+      startedAt: null,
+      finishedAt: null,
+      updatedAt: now,
+    };
+
+    return persistSatRoom(room);
+  },
+
+  async getRoom(roomCode: string): Promise<SatBattleRoom | null> {
+    if (supabase) {
+      const { data } = await supabase
+        .from('sat_battle_rooms')
+        .select('*')
+        .eq('room_code', roomCode)
+        .maybeSingle();
+      if (data) return fromDbRow(data as Record<string, unknown>);
+    }
+    return loadLocalSatRoom(roomCode);
+  },
+
+  async joinRoom(
+    roomCode: string,
+    playerId: string,
+    studentName: string,
+    characterId: CharacterId
+  ): Promise<SatBattleRoom> {
+    const existing = await this.getRoom(roomCode.trim());
+    if (!existing) {
+      throw new Error('Battle room not found. Check the 6-digit room code.');
+    }
+    if (existing.status === 'abandoned') {
+      throw new Error('This battle room has been closed.');
+    }
+
+    const now = Date.now();
+    const alreadyIn = existing.participants.find((p) => p.playerId === playerId);
+    let nextParticipants: SatParticipant[];
+
+    if (alreadyIn) {
+      // Reconnection / refresh preserves original teamId & stats
+      nextParticipants = existing.participants.map((p) =>
+        p.playerId === playerId
+          ? { ...p, studentName, characterId, connected: true, lastSeenAt: now }
+          : p
+      );
+    } else {
+      if (existing.status !== 'lobby') {
+        throw new Error('This battle has already started. Ask the host for a new room.');
+      }
+      const assignedTeam = chooseBalancedTeam(existing.participants);
+      nextParticipants = [
+        ...existing.participants,
+        {
+          playerId,
+          studentName,
+          characterId,
+          teamId: assignedTeam,
+          isHost: false,
+          isReady: false,
+          connected: true,
+          joinedAt: now,
+          lastSeenAt: now,
+        },
+      ];
+    }
+
+    return persistSatRoom({ ...existing, participants: nextParticipants });
+  },
+
+  async toggleReady(roomCode: string, playerId: string): Promise<SatBattleRoom | null> {
+    const room = await this.getRoom(roomCode);
+    if (!room) return null;
+    const participants = room.participants.map((p) =>
+      p.playerId === playerId ? { ...p, isReady: !p.isReady, lastSeenAt: Date.now() } : p
+    );
+    return persistSatRoom({ ...room, participants });
+  },
+
+  async assignPlayerTeam(roomCode: string, targetPlayerId: string, teamId: SatTeamId): Promise<SatBattleRoom | null> {
+    const room = await this.getRoom(roomCode);
+    if (!room) return null;
+    const participants = room.participants.map((p) =>
+      p.playerId === targetPlayerId ? { ...p, teamId } : p
+    );
+    return persistSatRoom({ ...room, participants });
+  },
+
+  async autoBalanceRoom(roomCode: string): Promise<SatBattleRoom | null> {
+    const room = await this.getRoom(roomCode);
+    if (!room) return null;
+    return persistSatRoom({ ...room, participants: balanceTeams(room.participants) });
+  },
+
+  async startInstructionsOrCountdown(
+    roomCode: string,
+    targetStatus: 'instructions' | 'countdown' | 'playing'
+  ): Promise<SatBattleRoom | null> {
+    const room = await this.getRoom(roomCode);
+    if (!room) return null;
+    const now = Date.now();
+    return persistSatRoom({
+      ...room,
+      status: targetStatus,
+      countdownEndsAt: targetStatus === 'countdown' ? now + 3500 : null,
+      startedAt: targetStatus === 'playing' ? room.startedAt ?? now : room.startedAt,
+      questionStartedAt: targetStatus === 'playing' ? now : room.questionStartedAt,
+    });
+  },
+
+  async submitAnswer(
+    roomCode: string,
+    playerId: string,
+    questionId: number,
+    selectedOption: SatOptionLetter
+  ): Promise<SatBattleRoom | null> {
+    const room = await this.getRoom(roomCode);
+    if (!room || room.status !== 'playing') return room;
+
+    const participant = room.participants.find((p) => p.playerId === playerId);
+    if (!participant) return room;
+
+    // Prevent duplicate submission per player & question
+    const duplicate = room.submissions.some(
+      (s) => s.playerId === playerId && s.questionId === questionId
+    );
+    if (duplicate) return room;
+
+    const q = SAT_QUESTIONS.find((item) => item.id === questionId);
+    if (!q) return room;
+
+    const selectedText = q.options.find((o) => o.letter === selectedOption)?.text ?? '';
+
+    let isCorrect = false;
+    let correctOption: SatOptionLetter = 'A';
+    let correctText = '';
+
+    if (supabase) {
+      try {
+        const { data, error } = await supabase.rpc('verify_sat_answer', {
+          p_question_id: questionId,
+          p_selected_option: selectedOption,
+        });
+        if (!error && data && typeof data === 'object') {
+          const payload = data as {
+            is_correct: boolean;
+            correct_option: SatOptionLetter;
+            correct_text: string;
+          };
+          isCorrect = payload.is_correct;
+          correctOption = payload.correct_option;
+          correctText = payload.correct_text;
+        } else {
+          const local = evaluateAnswerLocally(questionId, selectedOption);
+          isCorrect = local.isCorrect;
+          correctOption = local.correctOption;
+          correctText = local.correctText;
+        }
+      } catch {
+        const local = evaluateAnswerLocally(questionId, selectedOption);
+        isCorrect = local.isCorrect;
+        correctOption = local.correctOption;
+        correctText = local.correctText;
+      }
+    } else {
+      const local = evaluateAnswerLocally(questionId, selectedOption);
+      isCorrect = local.isCorrect;
+      correctOption = local.correctOption;
+      correctText = local.correctText;
+    }
+
+    if (supabase) {
+      try {
+        const { data, error } = await supabase.rpc('submit_sat_battle_answer', {
+          p_room_code: roomCode,
+          p_player_id: playerId,
+          p_question_id: questionId,
+          p_selected_option: selectedOption,
+          p_selected_text: selectedText,
+          p_is_correct: isCorrect,
+          p_correct_option: correctOption,
+          p_correct_text: correctText,
+          p_points_awarded: isCorrect ? POINTS_PER_CORRECT_ANSWER : 0,
+        });
+        if (!error && data) {
+          return fromDbRow(data as Record<string, unknown>);
+        }
+      } catch {
+        // Fallback to direct upsert if RPC is not deployed
+      }
+    }
+
+    // Re-read latest room synchronously right before local write and merge submissions atomically
+    const latestLocal = (!supabase ? loadLocalSatRoom(roomCode) : null) ?? room;
+    if (latestLocal.submissions.some((s) => s.playerId === playerId && s.questionId === questionId)) {
+      return latestLocal;
+    }
+
+    const now = Date.now();
+    const responseTimeMs = Math.max(
+      250,
+      latestLocal.questionStartedAt ? now - latestLocal.questionStartedAt : 1500
+    );
+
+    const newSub: SatRoomSubmission = {
+      playerId,
+      studentName: participant.studentName,
+      teamId: participant.teamId,
+      questionId,
+      selectedOption,
+      selectedText,
+      isCorrect,
+      correctOption,
+      correctText,
+      pointsAwarded: isCorrect ? POINTS_PER_CORRECT_ANSWER : 0,
+      submittedAt: now,
+      responseTimeMs,
+    };
+
+    // Write per-player atomic submission key so concurrent tabs never overwrite each other
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(
+        `${SAT_SUB_PREFIX}${roomCode}_q${questionId}_p${playerId}`,
+        JSON.stringify(newSub)
+      );
+    }
+
+    const nextSubmissions = collectLocalSubmissions(roomCode, [...latestLocal.submissions, newSub]);
+    const blue = computeTeamStanding('BLUE', latestLocal.participants, nextSubmissions);
+    const orange = computeTeamStanding('ORANGE', latestLocal.participants, nextSubmissions);
+
+    return persistSatRoom({
+      ...latestLocal,
+      submissions: nextSubmissions,
+      blueEnergy: blue.energyPercent,
+      orangeEnergy: orange.energyPercent,
+      blueScore: blue.normalizedScore,
+      orangeScore: orange.normalizedScore,
+    });
+  },
+
+  async enterQuestionReview(roomCode: string): Promise<SatBattleRoom | null> {
+    const room = await this.getRoom(roomCode);
+    if (!room || room.status !== 'playing') return room;
+    return persistSatRoom({ ...room, status: 'question_review' });
+  },
+
+  async advanceNextQuestionOrFinish(roomCode: string): Promise<SatBattleRoom | null> {
+    const room = await this.getRoom(roomCode);
+    if (!room) return null;
+
+    if (room.currentQuestionIndex + 1 < SAT_QUESTIONS.length) {
+      return persistSatRoom({
+        ...room,
+        status: 'playing',
+        currentQuestionIndex: room.currentQuestionIndex + 1,
+        questionStartedAt: Date.now(),
+      });
+    }
+
+    const blue = computeTeamStanding('BLUE', room.participants, room.submissions);
+    const orange = computeTeamStanding('ORANGE', room.participants, room.submissions);
+    const winnerTeam = determineWinningTeam(blue, orange);
+
+    return persistSatRoom({
+      ...room,
+      status: 'finished',
+      winnerTeam,
+      finishedAt: Date.now(),
+    });
+  },
+
+  async markConnection(roomCode: string, playerId: string, connected: boolean): Promise<SatBattleRoom | null> {
+    const room = await this.getRoom(roomCode);
+    if (!room) return null;
+    const participants = room.participants.map((p) =>
+      p.playerId === playerId ? { ...p, connected, lastSeenAt: Date.now() } : p
+    );
+    return persistSatRoom({ ...room, participants });
+  },
+
+  subscribeRoom(roomCode: string, onUpdate: (room: SatBattleRoom) => void): () => void {
+    if (supabase) {
+      const sb = supabase;
+      const channel = sb
+        .channel(`sat-battle-${roomCode}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'sat_battle_rooms', filter: `room_code=eq.${roomCode}` },
+          (payload) => {
+            if (payload.new) {
+              onUpdate(fromDbRow(payload.new as Record<string, unknown>));
+            }
+          }
+        )
+        .subscribe();
+      return () => {
+        sb.removeChannel(channel);
+      };
+    }
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === `${SAT_ROOM_PREFIX}${roomCode}` && e.newValue) {
+        onUpdate(JSON.parse(e.newValue) as SatBattleRoom);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+
+    let bc: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      bc = new BroadcastChannel(SAT_CHANNEL_NAME);
+      bc.onmessage = (e: MessageEvent<SatBattleRoom>) => {
+        if (e.data?.roomCode === roomCode) onUpdate(e.data);
+      };
+    }
+
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      bc?.close();
+    };
+  },
+};

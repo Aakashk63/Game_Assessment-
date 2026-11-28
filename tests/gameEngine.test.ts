@@ -1,0 +1,426 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  buildQuestionDeck,
+  computeRopeOffsetPercent,
+  DEFAULT_TUG_SETTINGS,
+  evaluateTugOutcome,
+  formatTimer,
+  validateAnswer,
+} from '../src/engine/tugEngine.ts';
+import {
+  createMemoryGrid,
+  getMemoryMemorizeSeconds,
+  getMemorySequenceLength,
+  scoreForMemoryLevelClear,
+  updateTopTenLeaderboard,
+} from '../src/engine/memoryEngine.ts';
+import {
+  COLOR_BURST_POINTS_PER_HIT,
+  generateColorPuzzle,
+  getColorTimeLimit,
+  getGridSizeForLevel,
+} from '../src/engine/colorBurstEngine.ts';
+import { SAT_QUESTIONS } from '../src/data/satQuestions.ts';
+import { evaluateAnswerLocally } from '../src/engine/satEvaluator.ts';
+import { calculateSatSummary, getAchievementTitle } from '../src/engine/satEngine.ts';
+import {
+  balanceTeams,
+  canStartMultiplayerBattle,
+  computeAllPlayerStandings,
+  computeTeamStanding,
+  determineWinningTeam,
+} from '../src/engine/satMultiplayerEngine.ts';
+import {
+  BIRD_BATTLE_QUESTION_COUNT,
+  computeBuildingHealthPercent,
+  createUnlockedBirdIfEligible,
+  evaluateBirdBattleOutcome,
+  getBirdBattleQuestions,
+  validateLaunchPermission,
+} from '../src/engine/birdBattleEngine.ts';
+import {
+  BLUE_SLINGSHOT_ORIGIN,
+  BirdPhysicsSimulation,
+  createInitialFortressBlocks,
+} from '../src/three/birdPhysicsWorld.ts';
+import { validatePlayerName } from '../src/services/sessionService.ts';
+import { Team } from '../src/types/game.ts';
+import type { BirdBattleRoom, SatParticipant, SatRoomSubmission } from '../src/types/game.ts';
+
+test('tugEngine builds question deck and validates answers deterministically', () => {
+  const deck = buildQuestionDeck(DEFAULT_TUG_SETTINGS, 20);
+  assert.ok(deck.length >= 20);
+  const first = deck[0];
+  assert.equal(validateAnswer(first, String(first.answer)), true);
+  assert.equal(validateAnswer(first, 'definitely-wrong-answer'), false);
+});
+
+test('tugEngine evaluates lead win, timeout win, and draw', () => {
+  const leadWin = evaluateTugOutcome(5, 0, 5, 120);
+  assert.deepEqual(leadWin, { finished: true, winner: Team.TEAM_A, isDraw: false });
+
+  const timeoutWin = evaluateTugOutcome(2, 4, 5, 0);
+  assert.deepEqual(timeoutWin, { finished: true, winner: Team.TEAM_B, isDraw: false });
+
+  const draw = evaluateTugOutcome(3, 3, 5, 0);
+  assert.deepEqual(draw, { finished: true, winner: null, isDraw: true });
+
+  const ongoing = evaluateTugOutcome(3, 1, 5, 45);
+  assert.deepEqual(ongoing, { finished: false, winner: null, isDraw: false });
+});
+
+test('tugEngine computes rope offset and formats MM:SS timer', () => {
+  assert.equal(computeRopeOffsetPercent(5, 0, 5), -26);
+  assert.equal(computeRopeOffsetPercent(0, 5, 5), 26);
+  assert.equal(computeRopeOffsetPercent(2, 2, 5), 0);
+  assert.equal(formatTimer(305), '05:05');
+});
+
+test('memoryEngine generates 16-tile grid with 3+level targets and scores correctly', () => {
+  const grid = createMemoryGrid(3);
+  assert.equal(grid.length, 16);
+  const numbered = grid.filter((t) => t.number !== null);
+  assert.equal(numbered.length, getMemorySequenceLength(3));
+  assert.equal(scoreForMemoryLevelClear(4), 100);
+  assert.equal(getMemoryMemorizeSeconds(2), 9);
+  assert.equal(getMemoryMemorizeSeconds(20), 3);
+
+  const board = updateTopTenLeaderboard(
+    [{ name: 'A', score: 50, level: 2, timestamp: 1 }],
+    { name: 'B', score: 125, level: 3, timestamp: 2 }
+  );
+  assert.equal(board[0].name, 'B');
+});
+
+test('colorBurstEngine scales grid size 2..8 and generates distinct target color', () => {
+  assert.equal(getGridSizeForLevel(1), 2);
+  assert.equal(getGridSizeForLevel(5), 3);
+  assert.equal(getGridSizeForLevel(10), 4);
+  assert.equal(getGridSizeForLevel(50), 8);
+  assert.equal(getColorTimeLimit(1), 14.8);
+  assert.equal(COLOR_BURST_POINTS_PER_HIT, 10);
+
+  const puzzle = generateColorPuzzle(4);
+  assert.equal(puzzle.gridSize, 3);
+  assert.notEqual(puzzle.baseColor, puzzle.targetColor);
+  assert.ok(puzzle.targetIndex >= 0 && puzzle.targetIndex < 9);
+});
+
+test('validatePlayerName enforces mandatory 2..50 chars and trims whitespace', () => {
+  assert.equal(validatePlayerName('').valid, false);
+  assert.equal(validatePlayerName('   ').valid, false);
+  assert.equal(validatePlayerName('A').valid, false);
+  assert.equal(validatePlayerName('A'.repeat(51)).valid, false);
+
+  const ok = validatePlayerName('  Aakash   Sharma  ');
+  assert.equal(ok.valid, true);
+  assert.equal(ok.trimmed, 'Aakash Sharma');
+});
+
+test('SAT_QUESTIONS preserves all 10 exact questions in order without leaking answers', () => {
+  assert.equal(SAT_QUESTIONS.length, 10);
+  assert.equal(SAT_QUESTIONS[0].question, 'Solve 2x - 5 = 7. What is x?');
+  assert.equal(SAT_QUESTIONS[9].question, 'If 2 + 3 = 10, 3 + 4 = 21 and 4 + 5 = 36, then 5 + 6 = ?');
+
+  for (let i = 0; i < 10; i++) {
+    assert.equal(SAT_QUESTIONS[i].id, i + 1);
+    assert.equal(SAT_QUESTIONS[i].options.length, 4);
+    assert.equal('answer' in SAT_QUESTIONS[i], false);
+  }
+});
+
+test('SAT evaluator matches the verified 10-question answer key and calculates score', () => {
+  const expected: Array<[number, 'A' | 'B' | 'C' | 'D', string]> = [
+    [1, 'C', '6'],
+    [2, 'D', '88'],
+    [3, 'D', '122'],
+    [4, 'A', '5'],
+    [5, 'C', '48'],
+    [6, 'C', 'Circle'],
+    [7, 'B', '27 years'],
+    [8, 'A', '2, 3, 1, 4'],
+    [9, 'B', 'Saturday'],
+    [10, 'C', '55'],
+  ];
+
+  const responses = expected.map(([id, letter, text]) => {
+    const res = evaluateAnswerLocally(id, letter);
+    assert.equal(res.isCorrect, true);
+    assert.equal(res.correctOption, letter);
+    assert.equal(res.correctText, text);
+    return {
+      questionId: id,
+      sessionId: 'sess-test',
+      selectedOption: letter,
+      selectedText: text,
+      correctOption: res.correctOption,
+      correctText: res.correctText,
+      isCorrect: res.isCorrect,
+      submittedAt: Date.now(),
+      timeSpentSeconds: 5,
+    };
+  });
+
+  const summary = calculateSatSummary(responses);
+  assert.equal(summary.totalScore, 100);
+  assert.equal(summary.accuracy, 100);
+  assert.equal(summary.achievementTitle, 'Grand Arena Champion');
+  assert.equal(getAchievementTitle(70), 'Master Strategist');
+});
+
+test('satMultiplayerEngine enforces minimum 2 players across both teams and fair normalized scoring', () => {
+  const solo: SatParticipant[] = [
+    {
+      playerId: 'p1',
+      studentName: 'Aakash',
+      characterId: 'nova',
+      teamId: 'BLUE',
+      isHost: true,
+      isReady: true,
+      connected: true,
+      joinedAt: 1,
+      lastSeenAt: 1,
+    },
+  ];
+  assert.equal(canStartMultiplayerBattle(solo).canStart, false);
+
+  const sameTeam: SatParticipant[] = [
+    ...solo,
+    {
+      playerId: 'p2',
+      studentName: 'Riya',
+      characterId: 'kael',
+      teamId: 'BLUE',
+      isHost: false,
+      isReady: true,
+      connected: true,
+      joinedAt: 2,
+      lastSeenAt: 2,
+    },
+  ];
+  assert.equal(canStartMultiplayerBattle(sameTeam).canStart, false);
+
+  const balanced = balanceTeams(sameTeam);
+  assert.equal(canStartMultiplayerBattle(balanced).canStart, true);
+
+  // Fair team normalization: 2 Blue players (1 right, 1 wrong on Q1 = 50 normalized)
+  // vs 1 Orange player (1 right on Q1 = 100 normalized, faster response)
+  const unevenPlayers: SatParticipant[] = [
+    { ...solo[0], teamId: 'BLUE' },
+    { ...sameTeam[1], teamId: 'BLUE' },
+    {
+      playerId: 'p3',
+      studentName: 'Kabir',
+      characterId: 'zuri',
+      teamId: 'ORANGE',
+      isHost: false,
+      isReady: true,
+      connected: true,
+      joinedAt: 3,
+      lastSeenAt: 3,
+    },
+  ];
+  const subs: SatRoomSubmission[] = [
+    {
+      playerId: 'p1',
+      studentName: 'Aakash',
+      teamId: 'BLUE',
+      questionId: 1,
+      selectedOption: 'C',
+      selectedText: '6',
+      isCorrect: true,
+      correctOption: 'C',
+      correctText: '6',
+      pointsAwarded: 100,
+      submittedAt: 100,
+      responseTimeMs: 2500,
+    },
+    {
+      playerId: 'p2',
+      studentName: 'Riya',
+      teamId: 'BLUE',
+      questionId: 1,
+      selectedOption: 'A',
+      selectedText: '8',
+      isCorrect: false,
+      correctOption: 'C',
+      correctText: '6',
+      pointsAwarded: 0,
+      submittedAt: 101,
+      responseTimeMs: 3000,
+    },
+    {
+      playerId: 'p3',
+      studentName: 'Kabir',
+      teamId: 'ORANGE',
+      questionId: 1,
+      selectedOption: 'C',
+      selectedText: '6',
+      isCorrect: true,
+      correctOption: 'C',
+      correctText: '6',
+      pointsAwarded: 100,
+      submittedAt: 102,
+      responseTimeMs: 1800,
+    },
+  ];
+
+  const blue = computeTeamStanding('BLUE', unevenPlayers, subs);
+  const orange = computeTeamStanding('ORANGE', unevenPlayers, subs);
+  assert.equal(blue.normalizedScore, 50);
+  assert.equal(orange.normalizedScore, 100);
+  assert.equal(determineWinningTeam(blue, orange), 'ORANGE');
+
+  const standings = computeAllPlayerStandings(unevenPlayers, subs);
+  assert.equal(standings[0].studentName, 'Kabir');
+  assert.equal(standings[0].totalScore, 100);
+});
+
+test('birdBattleEngine enforces 5-question slice, unique bird unlocks, launch validation & winner rules', () => {
+  const qs = getBirdBattleQuestions();
+  assert.equal(qs.length, BIRD_BATTLE_QUESTION_COUNT);
+  assert.deepEqual(
+    qs.map((q) => q.id),
+    [1, 2, 3, 4, 5]
+  );
+
+  const pBlue: SatParticipant = {
+    playerId: 'b1',
+    studentName: 'Aakash',
+    characterId: 'nova',
+    teamId: 'BLUE',
+    isHost: true,
+    isReady: true,
+    connected: true,
+    joinedAt: 1,
+    lastSeenAt: 1,
+  };
+  const pOrange: SatParticipant = {
+    playerId: 'o1',
+    studentName: 'Pranesh',
+    characterId: 'zuri',
+    teamId: 'ORANGE',
+    isHost: false,
+    isReady: true,
+    connected: true,
+    joinedAt: 2,
+    lastSeenAt: 2,
+  };
+
+  assert.equal(createUnlockedBirdIfEligible([], pOrange, 1, false, 10), null);
+  const b1 = createUnlockedBirdIfEligible([], pBlue, 1, true, 20);
+  assert.ok(b1 !== null);
+  assert.equal(createUnlockedBirdIfEligible([b1!], pBlue, 1, true, 30), null);
+
+  const blocks = createInitialFortressBlocks();
+  const baseRoom: BirdBattleRoom = {
+    roomCode: '123456',
+    hostPlayerId: 'b1',
+    status: 'attack_phase',
+    currentQuestionIndex: 0,
+    questionStartedAt: 1000,
+    attackStartedAt: 2000,
+    questionDurationSeconds: 30,
+    participants: [pBlue, pOrange],
+    submissions: [
+      {
+        playerId: 'b1',
+        studentName: 'Aakash',
+        teamId: 'BLUE',
+        questionId: 1,
+        selectedOption: 'C',
+        selectedText: '6',
+        isCorrect: true,
+        correctOption: 'C',
+        correctText: '6',
+        pointsAwarded: 100,
+        submittedAt: 20,
+        responseTimeMs: 1200,
+      },
+    ],
+    birds: [b1!],
+    launches: [],
+    blocks,
+    blueHealth: 100,
+    orangeHealth: 100,
+    blueScore: 0,
+    orangeScore: 0,
+    winnerTeam: null,
+    eliminatedTeam: null,
+    endReason: null,
+    startedAt: 1000,
+    finishedAt: null,
+    updatedAt: 2000,
+  };
+
+  assert.equal(validateLaunchPermission(baseRoom, 'b1', b1!.id).valid, true);
+  assert.equal(validateLaunchPermission(baseRoom, 'o1', b1!.id).valid, false);
+  assert.equal(
+    validateLaunchPermission({ ...baseRoom, birds: [{ ...b1!, used: true }] }, 'b1', b1!.id).valid,
+    false
+  );
+  assert.equal(
+    validateLaunchPermission({ ...baseRoom, blueHealth: 0 }, 'b1', b1!.id).valid,
+    false
+  );
+
+  // Outcome rules
+  assert.deepEqual(evaluateBirdBattleOutcome(100, 0, 1, false), {
+    finished: true,
+    winnerTeam: 'BLUE',
+    eliminatedTeam: 'ORANGE',
+    endReason: 'destruction',
+  });
+  assert.deepEqual(evaluateBirdBattleOutcome(0, 0, 2, false), {
+    finished: true,
+    winnerTeam: 'TIE',
+    eliminatedTeam: 'BOTH',
+    endReason: 'destruction',
+  });
+  assert.deepEqual(evaluateBirdBattleOutcome(72, 48, 4, true), {
+    finished: true,
+    winnerTeam: 'BLUE',
+    eliminatedTeam: null,
+    endReason: 'five_questions',
+  });
+  assert.deepEqual(evaluateBirdBattleOutcome(55, 55, 4, true), {
+    finished: true,
+    winnerTeam: 'TIE',
+    eliminatedTeam: null,
+    endReason: 'five_questions',
+  });
+});
+
+test('BirdPhysicsSimulation calculates real cannon-es collisions & structural damage', () => {
+  const initialBlocks = createInitialFortressBlocks();
+  assert.equal(computeBuildingHealthPercent(initialBlocks, 'BLUE'), 100);
+  assert.equal(computeBuildingHealthPercent(initialBlocks, 'ORANGE'), 100);
+
+  let impactCount = 0;
+  const sim = new BirdPhysicsSimulation(initialBlocks, () => {
+    impactCount += 1;
+  });
+
+  // Step resting stack 0.5s to ensure fortresses remain 100% stable before shot
+  for (let i = 0; i < 30; i++) {
+    sim.step(1 / 60);
+  }
+  const stableSnaps = sim.getSnapshots();
+  assert.equal(computeBuildingHealthPercent(stableSnaps, 'BLUE'), 100);
+  assert.equal(computeBuildingHealthPercent(stableSnaps, 'ORANGE'), 100);
+
+  // Fire projectile straight from Blue slingshot toward Orange fortress (+17, ~1.8)
+  sim.spawnBirdProjectile(BLUE_SLINGSHOT_ORIGIN, [21.5, 8.2, 0], 'ORANGE');
+  for (let i = 0; i < 180; i++) {
+    sim.step(1 / 60);
+  }
+
+  const afterSnaps = sim.getSnapshots();
+  const blueHpAfter = computeBuildingHealthPercent(afterSnaps, 'BLUE');
+  const orangeHpAfter = computeBuildingHealthPercent(afterSnaps, 'ORANGE');
+
+  assert.ok(impactCount > 0, 'Expected real physics impacts on target fortress');
+  assert.equal(blueHpAfter, 100);
+  assert.ok(orangeHpAfter < 100, `Expected Orange building health < 100, got ${orangeHpAfter}`);
+});
