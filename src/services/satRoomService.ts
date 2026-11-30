@@ -17,7 +17,12 @@ import type {
   SatRoomSubmission,
   SatTeamId,
 } from '../types/game.ts';
-import { generateRoomCode, sanitizeRoomCode, supabase } from './roomService.ts';
+import {
+  generateUnusedLocalCode,
+  isDuplicateRoomError,
+  sanitizeRoomCode,
+  supabase,
+} from './roomService.ts';
 
 const SAT_ROOM_PREFIX = 'edugames_sat_room_';
 const SAT_SUB_PREFIX = 'edugames_sat_sub_';
@@ -168,13 +173,59 @@ async function persistSatRoom(room: SatBattleRoom): Promise<SatBattleRoom> {
   return stamped;
 }
 
+async function insertUniqueSatRoom(room: SatBattleRoom): Promise<{ room: SatBattleRoom | null; duplicate: boolean }> {
+  const stamped: SatBattleRoom = { ...room, updatedAt: Date.now() };
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('sat_battle_rooms')
+        .insert(toDbRow(stamped))
+        .select()
+        .single();
+      if (!error && data) {
+        const synced = fromDbRow(data as Record<string, unknown>);
+        saveLocalSatRoom(synced);
+        return { room: synced, duplicate: false };
+      }
+      if (isDuplicateRoomError(error)) {
+        return { room: null, duplicate: true };
+      }
+    } catch {
+      // fall through to API relay
+    }
+  }
+  if (typeof fetch !== 'undefined') {
+    try {
+      const res = await fetch('/api/rooms/sat?mode=create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(toDbRow(stamped)),
+      });
+      if (res.status === 409) {
+        return { room: null, duplicate: true };
+      }
+      if (res.ok) {
+        const json = (await res.json()) as { row?: Record<string, unknown> };
+        if (json.row) {
+          const synced = fromDbRow(json.row);
+          saveLocalSatRoom(synced);
+          return { room: synced, duplicate: false };
+        }
+      }
+    } catch {
+      // fall through to localStorage
+    }
+  }
+  saveLocalSatRoom(stamped);
+  return { room: stamped, duplicate: false };
+}
+
 export const satRoomService = {
   async createRoom(
     hostPlayerId: string,
     studentName: string,
     characterId: CharacterId
   ): Promise<SatBattleRoom> {
-    const roomCode = generateRoomCode();
     const now = Date.now();
     const hostParticipant: SatParticipant = {
       playerId: hostPlayerId,
@@ -188,27 +239,37 @@ export const satRoomService = {
       lastSeenAt: now,
     };
 
-    const room: SatBattleRoom = {
-      roomCode,
-      hostPlayerId,
-      status: 'lobby',
-      currentQuestionIndex: 0,
-      questionStartedAt: null,
-      questionDurationSeconds: QUESTION_DURATION_SECONDS,
-      countdownEndsAt: null,
-      participants: [hostParticipant],
-      submissions: [],
-      blueEnergy: 0,
-      orangeEnergy: 0,
-      blueScore: 0,
-      orangeScore: 0,
-      winnerTeam: null,
-      startedAt: null,
-      finishedAt: null,
-      updatedAt: now,
-    };
+    const triedCodes = new Set<string>();
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const roomCode = generateUnusedLocalCode(SAT_ROOM_PREFIX, triedCodes);
+      triedCodes.add(roomCode);
 
-    return persistSatRoom(room);
+      const room: SatBattleRoom = {
+        roomCode,
+        hostPlayerId,
+        status: 'lobby',
+        currentQuestionIndex: 0,
+        questionStartedAt: null,
+        questionDurationSeconds: QUESTION_DURATION_SECONDS,
+        countdownEndsAt: null,
+        participants: [hostParticipant],
+        submissions: [],
+        blueEnergy: 0,
+        orangeEnergy: 0,
+        blueScore: 0,
+        orangeScore: 0,
+        winnerTeam: null,
+        startedAt: null,
+        finishedAt: null,
+        updatedAt: now,
+      };
+
+      const result = await insertUniqueSatRoom(room);
+      if (result.duplicate) continue;
+      if (result.room) return result.room;
+    }
+
+    throw new Error('Could not allocate a unique battle room code. Please try again.');
   },
 
   async getRoom(roomCode: string): Promise<SatBattleRoom | null> {

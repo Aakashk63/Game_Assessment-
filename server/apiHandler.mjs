@@ -431,6 +431,7 @@ export async function handleApiRequest(req, res) {
     const roomPostMatch = path.match(/^\/api\/rooms\/(sat|bird|tug)$/);
     if (roomPostMatch && req.method === 'POST') {
       const gameType = roomPostMatch[1];
+      const isCreate = parsedUrl.searchParams.get('mode') === 'create';
       const body = await readJsonBody(req);
       const table =
         gameType === 'sat'
@@ -438,13 +439,26 @@ export async function handleApiRequest(req, res) {
           : gameType === 'bird'
           ? 'bird_battle_rooms'
           : 'multiplayer_rooms';
-      const rows = await sbFetch(`${table}?on_conflict=room_code`, {
-        method: 'POST',
-        headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
-        body: JSON.stringify(body),
-      });
-      const saved = Array.isArray(rows) ? rows[0] : rows;
-      sendJson(res, 200, gameType === 'tug' ? { room: saved } : { row: saved });
+      try {
+        const rows = await sbFetch(isCreate ? table : `${table}?on_conflict=room_code`, {
+          method: 'POST',
+          headers: {
+            Prefer: isCreate
+              ? 'return=representation'
+              : 'resolution=merge-duplicates,return=representation',
+          },
+          body: JSON.stringify(body),
+        });
+        const saved = Array.isArray(rows) ? rows[0] : rows;
+        sendJson(res, 200, gameType === 'tug' ? { room: saved } : { row: saved });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/23505|duplicate|already exists|409/i.test(msg)) {
+          sendJson(res, 409, { error: 'Room code already exists' });
+          return true;
+        }
+        throw err;
+      }
       return true;
     }
 

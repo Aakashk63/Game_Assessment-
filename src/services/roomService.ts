@@ -32,7 +32,36 @@ export function getOrCreateOnlinePlayerId(): string {
 }
 
 export function generateRoomCode(): string {
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+    const arr = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(arr);
+    return String(100000 + (arr[0] % 900000));
+  }
   return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+export function isDuplicateRoomError(
+  error: { code?: string; message?: string; status?: number } | null | undefined
+): boolean {
+  if (!error) return false;
+  return (
+    error.code === '23505' ||
+    error.status === 409 ||
+    /duplicate|already exists|unique/i.test(error.message ?? '')
+  );
+}
+
+export function generateUnusedLocalCode(storagePrefix: string, exclude: Set<string>): string {
+  for (let i = 0; i < 20; i++) {
+    const candidate = generateRoomCode();
+    if (exclude.has(candidate)) continue;
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(`${storagePrefix}${candidate}`)) {
+      exclude.add(candidate);
+      continue;
+    }
+    return candidate;
+  }
+  return generateRoomCode();
 }
 
 function saveLocalRoom(room: MultiplayerRoom) {
@@ -55,53 +84,70 @@ export const roomService = {
   },
 
   async createRoom(hostId: string, hostName: string, settings: TugSettings): Promise<MultiplayerRoom> {
-    const roomCode = generateRoomCode();
     const deck = buildQuestionDeck(settings, 40);
-    const room: MultiplayerRoom = {
-      room_code: roomCode,
-      host_player_id: hostId,
-      guest_player_id: null,
-      host_name: hostName.trim() || 'Player 1',
-      guest_name: null,
-      status: 'waiting',
-      score_a: 0,
-      score_b: 0,
-      winner: null,
-      settings,
-      current_question_a: deck[0] ?? null,
-      current_question_b: deck[1] ?? deck[0] ?? null,
-      attempts: [],
-      started_at: null,
-      updated_at: new Date().toISOString(),
-    };
+    const triedCodes = new Set<string>();
 
-    if (supabase) {
-      const { data, error } = await supabase
-        .from('multiplayer_rooms')
-        .insert(room)
-        .select()
-        .single();
-      if (!error && data) return data as MultiplayerRoom;
-    }
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const roomCode = generateUnusedLocalCode(ROOM_STORAGE_PREFIX, triedCodes);
+      triedCodes.add(roomCode);
 
-    if (typeof fetch !== 'undefined') {
-      try {
-        const res = await fetch('/api/rooms/tug', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(room),
-        });
-        if (res.ok) {
-          const json = (await res.json()) as { room?: MultiplayerRoom };
-          if (json.room) return json.room;
+      const room: MultiplayerRoom = {
+        room_code: roomCode,
+        host_player_id: hostId,
+        guest_player_id: null,
+        host_name: hostName.trim() || 'Player 1',
+        guest_name: null,
+        status: 'waiting',
+        score_a: 0,
+        score_b: 0,
+        winner: null,
+        settings,
+        current_question_a: deck[0] ?? null,
+        current_question_b: deck[1] ?? deck[0] ?? null,
+        attempts: [],
+        started_at: null,
+        updated_at: new Date().toISOString(),
+      };
+
+      let duplicate = false;
+
+      if (supabase) {
+        const { data, error } = await supabase
+          .from('multiplayer_rooms')
+          .insert(room)
+          .select()
+          .single();
+        if (!error && data) return data as MultiplayerRoom;
+        if (isDuplicateRoomError(error)) {
+          duplicate = true;
         }
-      } catch {
-        // fallback to local
       }
+
+      if (!duplicate && typeof fetch !== 'undefined') {
+        try {
+          const res = await fetch('/api/rooms/tug?mode=create', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(room),
+          });
+          if (res.status === 409) {
+            duplicate = true;
+          } else if (res.ok) {
+            const json = (await res.json()) as { room?: MultiplayerRoom };
+            if (json.room) return json.room;
+          }
+        } catch {
+          // fallback to local
+        }
+      }
+
+      if (duplicate) continue;
+
+      saveLocalRoom(room);
+      return room;
     }
 
-    saveLocalRoom(room);
-    return room;
+    throw new Error('Could not allocate a unique room code. Please try again.');
   },
 
   async getRoom(roomCode: string): Promise<MultiplayerRoom | null> {

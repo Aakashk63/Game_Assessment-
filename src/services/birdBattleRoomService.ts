@@ -22,7 +22,12 @@ import type {
   SatRoomSubmission,
   SatTeamId,
 } from '../types/game.ts';
-import { generateRoomCode, sanitizeRoomCode, supabase } from './roomService.ts';
+import {
+  generateUnusedLocalCode,
+  isDuplicateRoomError,
+  sanitizeRoomCode,
+  supabase,
+} from './roomService.ts';
 import { apiService } from './apiService.ts';
 import { balanceTeams, chooseBalancedTeam } from '../engine/satMultiplayerEngine.ts';
 
@@ -158,13 +163,67 @@ async function persistBirdRoom(room: BirdBattleRoom): Promise<BirdBattleRoom> {
   return saveLocalBirdRoom(stamped);
 }
 
+async function insertUniqueBirdRoom(
+  room: BirdBattleRoom
+): Promise<{ room: BirdBattleRoom | null; duplicate: boolean }> {
+  const stamped: BirdBattleRoom = { ...room, updatedAt: Date.now() };
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('bird_battle_rooms')
+        .insert({
+          room_code: stamped.roomCode,
+          payload: stamped,
+          updated_at: new Date(stamped.updatedAt).toISOString(),
+        })
+        .select('payload')
+        .single();
+      if (!error && data && (data as { payload?: BirdBattleRoom }).payload) {
+        const synced = (data as { payload: BirdBattleRoom }).payload;
+        saveLocalBirdRoom(synced);
+        return { room: synced, duplicate: false };
+      }
+      if (isDuplicateRoomError(error)) {
+        return { room: null, duplicate: true };
+      }
+    } catch {
+      // Fallback to API relay
+    }
+  }
+  if (typeof fetch !== 'undefined') {
+    try {
+      const res = await fetch('/api/rooms/bird?mode=create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          room_code: stamped.roomCode,
+          payload: stamped,
+          updated_at: new Date(stamped.updatedAt).toISOString(),
+        }),
+      });
+      if (res.status === 409) {
+        return { room: null, duplicate: true };
+      }
+      if (res.ok) {
+        const json = (await res.json()) as { row?: { payload?: BirdBattleRoom } };
+        if (json.row?.payload) {
+          saveLocalBirdRoom(json.row.payload);
+          return { room: json.row.payload, duplicate: false };
+        }
+      }
+    } catch {
+      // fall through to local
+    }
+  }
+  return { room: saveLocalBirdRoom(stamped), duplicate: false };
+}
+
 export const birdBattleRoomService = {
   async createRoom(
     hostPlayerId: string,
     studentName: string,
     characterId: CharacterId = 'nova'
   ): Promise<BirdBattleRoom> {
-    const roomCode = generateRoomCode();
     const now = Date.now();
     const hostParticipant: SatParticipant = {
       playerId: hostPlayerId,
@@ -179,33 +238,43 @@ export const birdBattleRoomService = {
     };
 
     const initialBlocks = createInitialFortressBlocks();
+    const triedCodes = new Set<string>();
 
-    const room: BirdBattleRoom = {
-      roomCode,
-      hostPlayerId,
-      status: 'lobby',
-      currentQuestionIndex: 0,
-      questionStartedAt: null,
-      attackStartedAt: null,
-      questionDurationSeconds: BIRD_QUESTION_DURATION_SECONDS,
-      participants: [hostParticipant],
-      submissions: [],
-      birds: [],
-      launches: [],
-      blocks: initialBlocks,
-      blueHealth: 100,
-      orangeHealth: 100,
-      blueScore: 0,
-      orangeScore: 0,
-      winnerTeam: null,
-      eliminatedTeam: null,
-      endReason: null,
-      startedAt: null,
-      finishedAt: null,
-      updatedAt: now,
-    };
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const roomCode = generateUnusedLocalCode(BIRD_ROOM_PREFIX, triedCodes);
+      triedCodes.add(roomCode);
 
-    return persistBirdRoom(room);
+      const room: BirdBattleRoom = {
+        roomCode,
+        hostPlayerId,
+        status: 'lobby',
+        currentQuestionIndex: 0,
+        questionStartedAt: null,
+        attackStartedAt: null,
+        questionDurationSeconds: BIRD_QUESTION_DURATION_SECONDS,
+        participants: [hostParticipant],
+        submissions: [],
+        birds: [],
+        launches: [],
+        blocks: initialBlocks,
+        blueHealth: 100,
+        orangeHealth: 100,
+        blueScore: 0,
+        orangeScore: 0,
+        winnerTeam: null,
+        eliminatedTeam: null,
+        endReason: null,
+        startedAt: null,
+        finishedAt: null,
+        updatedAt: now,
+      };
+
+      const result = await insertUniqueBirdRoom(room);
+      if (result.duplicate) continue;
+      if (result.room) return result.room;
+    }
+
+    throw new Error('Could not allocate a unique siege room code. Please try again.');
   },
 
   async getRoom(roomCode: string): Promise<BirdBattleRoom | null> {
