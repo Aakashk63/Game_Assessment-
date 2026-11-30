@@ -58,8 +58,12 @@ export function SatMultiplayerGame({
   const [room, setRoom] = useState<SatBattleRoom>(initialRoom);
   const [selectedOption, setSelectedOption] = useState<SatOptionLetter | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [advancing, setAdvancing] = useState(false);
+  const [startingCountdown, setStartingCountdown] = useState(false);
+  const [advanceError, setAdvanceError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(Date.now());
   const transitionLockRef = useRef<string | null>(null);
+  const advancingRef = useRef(false);
 
   const [satQuestions, setSatQuestions] = useState(() => getActiveSatQuestions('sat_challenge'));
   const isHost = room.hostPlayerId === session.playerId;
@@ -78,10 +82,20 @@ export function SatMultiplayerGame({
     const unsub = satRoomService.subscribeRoom(room.roomCode, (updated) => {
       setRoom(updated);
     });
-    const pollDelay = 1400 + Math.floor(Math.random() * 500);
+    const pollDelay = 2500 + Math.floor(Math.random() * 600);
     const poll = window.setInterval(async () => {
       const fresh = await satRoomService.getRoom(room.roomCode);
-      if (fresh) setRoom(fresh);
+      if (!fresh) return;
+      setRoom((prev) =>
+        prev.updatedAt === fresh.updatedAt &&
+        prev.status === fresh.status &&
+        prev.currentQuestionIndex === fresh.currentQuestionIndex &&
+        prev.submissions.length === fresh.submissions.length &&
+        prev.blueScore === fresh.blueScore &&
+        prev.orangeScore === fresh.orangeScore
+          ? prev
+          : fresh
+      );
     }, pollDelay);
     return () => {
       unsub();
@@ -112,10 +126,13 @@ export function SatMultiplayerGame({
     return () => window.clearInterval(id);
   }, []);
 
-  // Reset local option choice whenever question index advances
+  // Reset local option choice and advance locks whenever question or status transitions
   useEffect(() => {
     setSelectedOption(null);
-  }, [room.currentQuestionIndex]);
+    advancingRef.current = false;
+    setAdvancing(false);
+    setAdvanceError(null);
+  }, [room.currentQuestionIndex, room.status]);
 
   // Host transitions countdown -> playing automatically when countdown completes
   useEffect(() => {
@@ -135,9 +152,11 @@ export function SatMultiplayerGame({
     const key = `review:${room.roomCode}:${room.currentQuestionIndex}`;
     if (isQuestionRoundComplete(room, nowMs) && transitionLockRef.current !== key) {
       transitionLockRef.current = key;
-      satRoomService.enterQuestionReview(room.roomCode).then((next) => {
-        if (next) setRoom(next);
-      });
+      satRoomService
+        .enterQuestionReview(room.roomCode, room.currentQuestionIndex)
+        .then((next) => {
+          if (next) setRoom(next);
+        });
     }
   }, [isHost, room, nowMs]);
 
@@ -257,14 +276,21 @@ export function SatMultiplayerGame({
             {isHost ? (
               <button
                 type="button"
+                disabled={startingCountdown}
                 onClick={async () => {
-                  const next = await satRoomService.startInstructionsOrCountdown(room.roomCode, 'countdown');
-                  if (next) setRoom(next);
+                  if (startingCountdown) return;
+                  setStartingCountdown(true);
+                  try {
+                    const next = await satRoomService.startInstructionsOrCountdown(room.roomCode, 'countdown');
+                    if (next) setRoom(next);
+                  } finally {
+                    setStartingCountdown(false);
+                  }
                 }}
-                className="px-8 py-4 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 text-white font-black text-xs sm:text-sm uppercase tracking-widest shadow-xl flex items-center gap-2 cursor-pointer"
+                className="px-8 py-4 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 text-white font-black text-xs sm:text-sm uppercase tracking-widest shadow-xl flex items-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 <Play size={16} />
-                <span>Start Countdown</span>
+                <span>{startingCountdown ? 'Launching...' : 'Start Countdown'}</span>
               </button>
             ) : (
               <p className="text-xs font-bold uppercase tracking-widest text-cyan-300 animate-pulse">
@@ -587,21 +613,49 @@ export function SatMultiplayerGame({
                   </span>
                 </button>
               ) : isHost ? (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const next = await satRoomService.advanceNextQuestionOrFinish(room.roomCode);
-                    if (next) setRoom(next);
-                  }}
-                  className="w-full py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-widest shadow-lg flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <span>
-                    {room.currentQuestionIndex + 1 < TOTAL_SAT_QUESTIONS
-                      ? 'Launch Next Stage'
-                      : 'View Championship Results'}
-                  </span>
-                  <ArrowRight size={16} />
-                </button>
+                <div className="space-y-2">
+                  {advanceError && (
+                    <p className="text-center text-xs font-bold text-rose-400">{advanceError}</p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={advancing}
+                    onClick={async () => {
+                      if (advancingRef.current || room.status !== 'question_review') return;
+                      advancingRef.current = true;
+                      setAdvancing(true);
+                      setAdvanceError(null);
+                      const expectedIdx = room.currentQuestionIndex;
+                      try {
+                        const next = await satRoomService.advanceNextQuestionOrFinish(
+                          room.roomCode,
+                          expectedIdx
+                        );
+                        if (next) {
+                          setRoom(next);
+                        } else {
+                          advancingRef.current = false;
+                          setAdvancing(false);
+                          setAdvanceError('Could not load next question. Please try again.');
+                        }
+                      } catch {
+                        advancingRef.current = false;
+                        setAdvancing(false);
+                        setAdvanceError('Network delay advancing question. Click to retry.');
+                      }
+                    }}
+                    className="w-full py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-widest shadow-lg disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <span>
+                      {advancing
+                        ? 'Loading Next Question...'
+                        : room.currentQuestionIndex + 1 < TOTAL_SAT_QUESTIONS
+                        ? 'Launch Next Stage'
+                        : 'View Championship Results'}
+                    </span>
+                    <ArrowRight size={16} />
+                  </button>
+                </div>
               ) : (
                 <p className="text-center text-xs font-bold uppercase tracking-widest text-cyan-300 animate-pulse">
                   Host is advancing to next stage...

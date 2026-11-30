@@ -58,12 +58,14 @@ export function BirdStrikeGame({
   const [room, setRoom] = useState<BirdBattleRoom>(initialRoom);
   const [selectedOption, setSelectedOption] = useState<SatOptionLetter | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [advancing, setAdvancing] = useState(false);
   const [nowMs, setNowMs] = useState(Date.now());
   const [unlockNotice, setUnlockNotice] = useState<'unlocked' | 'missed' | null>(null);
   const [cameraViewMode, setCameraViewMode] = useState<'auto' | 'overview' | 'slingshot'>('auto');
   const [launchError, setLaunchError] = useState<string | null>(null);
   const attackDelayRef = useRef<number | null>(null);
   const transitionLockRef = useRef<string | null>(null);
+  const advancingRef = useRef(false);
 
   const [questions, setQuestions] = useState(() => getBirdBattleQuestions());
   const currentQuestion = questions[room.currentQuestionIndex] ?? questions[0];
@@ -82,10 +84,21 @@ export function BirdStrikeGame({
     const unsub = birdBattleRoomService.subscribeRoom(room.roomCode, (updated) => {
       setRoom(updated);
     });
-    const pollDelay = 1200 + Math.floor(Math.random() * 500);
+    const pollDelay = 2500 + Math.floor(Math.random() * 600);
     const poll = window.setInterval(async () => {
       const fresh = await birdBattleRoomService.getRoom(room.roomCode);
-      if (fresh) setRoom(fresh);
+      if (!fresh) return;
+      setRoom((prev) =>
+        prev.updatedAt === fresh.updatedAt &&
+        prev.status === fresh.status &&
+        prev.currentQuestionIndex === fresh.currentQuestionIndex &&
+        prev.submissions.length === fresh.submissions.length &&
+        prev.launches.length === fresh.launches.length &&
+        prev.blueScore === fresh.blueScore &&
+        prev.orangeScore === fresh.orangeScore
+          ? prev
+          : fresh
+      );
     }, pollDelay);
     return () => {
       unsub();
@@ -115,12 +128,14 @@ export function BirdStrikeGame({
     return () => window.clearInterval(id);
   }, []);
 
-  // Reset per-question transient UI on advance
+  // Reset per-question transient UI and advance locks on advance
   useEffect(() => {
     setSelectedOption(null);
     setUnlockNotice(null);
     setLaunchError(null);
-  }, [room.currentQuestionIndex]);
+    advancingRef.current = false;
+    setAdvancing(false);
+  }, [room.currentQuestionIndex, room.status]);
 
   // Host transitions Question Phase -> Attack Phase after a brief 1.3s feedback beat once all submit or timer expires
   useEffect(() => {
@@ -131,13 +146,14 @@ export function BirdStrikeGame({
       }
       return;
     }
-    const key = `attack:${room.roomCode}:${room.currentQuestionIndex}`;
+    const expectedIdx = room.currentQuestionIndex;
+    const key = `attack:${room.roomCode}:${expectedIdx}`;
     if (isBirdQuestionPhaseComplete(room, nowMs) && transitionLockRef.current !== key) {
       if (attackDelayRef.current === null) {
         attackDelayRef.current = window.setTimeout(() => {
           attackDelayRef.current = null;
           transitionLockRef.current = key;
-          birdBattleRoomService.enterAttackPhase(room.roomCode).then((next) => {
+          birdBattleRoomService.enterAttackPhase(room.roomCode, expectedIdx).then((next) => {
             if (next) setRoom(next);
           });
         }, 1300);
@@ -594,17 +610,37 @@ export function BirdStrikeGame({
                 {isHost ? (
                   <button
                     type="button"
-                    disabled={!canHostAdvance}
+                    disabled={!canHostAdvance || advancing}
                     onClick={async () => {
-                      const next = await birdBattleRoomService.advanceNextQuestionOrFinish(
-                        room.roomCode
-                      );
-                      if (next) setRoom(next);
+                      if (advancingRef.current || !canHostAdvance) return;
+                      advancingRef.current = true;
+                      setAdvancing(true);
+                      setLaunchError(null);
+                      const expectedIdx = room.currentQuestionIndex;
+                      try {
+                        const next = await birdBattleRoomService.advanceNextQuestionOrFinish(
+                          room.roomCode,
+                          expectedIdx
+                        );
+                        if (next) {
+                          setRoom(next);
+                        } else {
+                          advancingRef.current = false;
+                          setAdvancing(false);
+                          setLaunchError('Could not advance to next question. Please retry.');
+                        }
+                      } catch {
+                        advancingRef.current = false;
+                        setAdvancing(false);
+                        setLaunchError('Network delay advancing question. Please retry.');
+                      }
                     }}
                     className="w-full py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-widest shadow-lg disabled:opacity-40 flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <span>
-                      {unresolvedFlights
+                      {advancing
+                        ? 'Loading Next Question...'
+                        : unresolvedFlights
                         ? 'Resolving Physics Impact...'
                         : room.currentQuestionIndex + 1 < BIRD_BATTLE_QUESTION_COUNT
                         ? `Next Question (${room.currentQuestionIndex + 2}/${BIRD_BATTLE_QUESTION_COUNT})`

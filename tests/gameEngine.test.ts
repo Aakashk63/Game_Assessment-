@@ -575,3 +575,141 @@ test('Load-balanced batch queue delivers all 27 users across 15 teams without dr
     globalThis.fetch = originalFetch;
   }
 });
+
+test('Team scores stay independent and rapid/concurrent Next Question clicks advance by exactly +1', async () => {
+  const { satRoomService } = await import('../src/services/satRoomService.ts');
+  const { birdBattleRoomService } = await import('../src/services/birdBattleRoomService.ts');
+
+  // 1. Independent BLUE vs ORANGE scoring
+  const parts: SatParticipant[] = [
+    { playerId: 'b1', studentName: 'Blue1', characterId: 'nova', teamId: 'BLUE', isHost: true, isReady: true, connected: true, joinedAt: 1, lastSeenAt: 1 },
+    { playerId: 'o1', studentName: 'Orange1', characterId: 'zuri', teamId: 'ORANGE', isHost: false, isReady: true, connected: true, joinedAt: 2, lastSeenAt: 2 },
+    { playerId: 'o2', studentName: 'Orange2', characterId: 'kael', teamId: 'ORANGE', isHost: false, isReady: true, connected: true, joinedAt: 3, lastSeenAt: 3 },
+  ];
+  const subs: SatRoomSubmission[] = [
+    { playerId: 'b1', studentName: 'Blue1', teamId: 'BLUE', questionId: 1, selectedOption: 'C', selectedText: '6', isCorrect: true, correctOption: 'C', correctText: '6', pointsAwarded: 100, submittedAt: 10, responseTimeMs: 900 },
+    { playerId: 'o1', studentName: 'Orange1', teamId: 'ORANGE', questionId: 1, selectedOption: 'A', selectedText: '8', isCorrect: false, correctOption: 'C', correctText: '6', pointsAwarded: 0, submittedAt: 11, responseTimeMs: 1200 },
+  ];
+  const blueSt = computeTeamStanding('BLUE', parts, subs);
+  const orangeSt = computeTeamStanding('ORANGE', parts, subs);
+  assert.equal(blueSt.normalizedScore, 100);
+  assert.equal(orangeSt.normalizedScore, 0);
+  assert.notEqual(blueSt.normalizedScore, orangeSt.normalizedScore);
+
+  // 2. Rapid 10x clicks + delayed stale call advance SAT & Bird Strike by only +1
+  let satIndex = 0;
+  let satStatus: 'question_review' | 'playing' = 'question_review';
+  let satRpcCalls = 0;
+
+  let birdIndex = 0;
+  let birdStatus: 'attack_phase' | 'playing' = 'attack_phase';
+  let birdRpcCalls = 0;
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const bodyText =
+      init?.body !== undefined
+        ? String(init.body)
+        : input instanceof Request
+        ? await input.clone().text()
+        : '{}';
+    const body = bodyText ? JSON.parse(bodyText) : {};
+
+    await new Promise((r) => setTimeout(r, 25));
+
+    if (urlStr.includes('/rpc/advance_sat_battle_question')) {
+      satRpcCalls += 1;
+      if (satStatus === 'question_review' && satIndex === body.p_expected_index) {
+        satIndex += 1;
+        satStatus = 'playing';
+      }
+      return new Response(
+        JSON.stringify({
+          room_code: body.p_room_code,
+          host_player_id: 'b1',
+          status: satStatus,
+          current_question_index: satIndex,
+          question_started_at: Date.now(),
+          question_duration_seconds: 30,
+          countdown_ends_at: null,
+          participants: parts,
+          submissions: subs,
+          blue_energy: 10,
+          orange_energy: 0,
+          blue_score: 100,
+          orange_score: 0,
+          winner_team: null,
+          updated_at: new Date().toISOString(),
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (urlStr.includes('/rpc/advance_bird_battle_question')) {
+      birdRpcCalls += 1;
+      if (birdStatus === 'attack_phase' && birdIndex === body.p_expected_index) {
+        birdIndex += 1;
+        birdStatus = 'playing';
+      }
+      return new Response(
+        JSON.stringify({
+          roomCode: body.p_room_code,
+          hostPlayerId: 'b1',
+          status: birdStatus,
+          currentQuestionIndex: birdIndex,
+          questionStartedAt: Date.now(),
+          attackStartedAt: null,
+          questionDurationSeconds: 30,
+          participants: parts,
+          submissions: [],
+          birds: [],
+          launches: [],
+          blocks: [],
+          blueHealth: 100,
+          orangeHealth: 100,
+          blueScore: 150,
+          orangeScore: 0,
+          winnerTeam: null,
+          eliminatedTeam: null,
+          endReason: null,
+          startedAt: Date.now(),
+          finishedAt: null,
+          updatedAt: Date.now(),
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    // Fire 10 simultaneous rapid clicks for Question 0 on SAT Challenge
+    const satResults = await Promise.all(
+      Array.from({ length: 10 }, () => satRoomService.advanceNextQuestionOrFinish('888111', 0))
+    );
+    assert.equal(satRpcCalls, 1, '10 rapid clicks must coalesce into 1 backend RPC');
+    for (const r of satResults) {
+      assert.equal(r?.currentQuestionIndex, 1);
+      assert.equal(r?.blueScore, 100);
+      assert.equal(r?.orangeScore, 0);
+    }
+    // Delayed stale request from Question 0 must NOT advance past 1
+    const staleSat = await satRoomService.advanceNextQuestionOrFinish('888111', 0);
+    assert.equal(staleSat?.currentQuestionIndex, 1);
+
+    // Fire 10 simultaneous rapid clicks for Question 0 on Bird Strike
+    const birdResults = await Promise.all(
+      Array.from({ length: 10 }, () => birdBattleRoomService.advanceNextQuestionOrFinish('888222', 0))
+    );
+    assert.equal(birdRpcCalls, 1, '10 rapid clicks must coalesce into 1 Bird Strike RPC');
+    for (const r of birdResults) {
+      assert.equal(r?.currentQuestionIndex, 1);
+      assert.equal(r?.blueScore, 150);
+      assert.equal(r?.orangeScore, 0);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

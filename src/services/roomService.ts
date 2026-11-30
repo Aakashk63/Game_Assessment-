@@ -255,7 +255,23 @@ export const roomService = {
     nextQuestion: MultiplayerRoom['current_question_a'],
     targetScore: number
   ): Promise<MultiplayerRoom | null> {
-    const current = await this.getRoom(roomCode);
+    const clean = sanitizeRoomCode(roomCode);
+    if (supabase && clean.length === 6) {
+      try {
+        const { data, error } = await supabase.rpc('record_online_tug_attempt', {
+          p_room_code: clean,
+          p_team: team,
+          p_attempt: attempt,
+          p_next_question: nextQuestion,
+          p_target_score: targetScore,
+        });
+        if (!error && data) return data as MultiplayerRoom;
+      } catch {
+        // fallback to read-update
+      }
+    }
+
+    const current = await this.getRoom(clean);
     if (!current || current.status !== 'playing') return current;
 
     const scoreA = team === 'TEAM_A' && attempt.isCorrect ? current.score_a + 1 : current.score_a;

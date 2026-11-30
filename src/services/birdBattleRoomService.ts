@@ -34,6 +34,7 @@ import { balanceTeams, chooseBalancedTeam } from '../engine/satMultiplayerEngine
 const BIRD_ROOM_PREFIX = 'edugames_bird_room_';
 const BIRD_SUB_PREFIX = 'edugames_bird_sub_';
 const BIRD_CHANNEL_NAME = 'edugames_bird_battle_sync';
+const inFlightBirdAdvances = new Map<string, Promise<BirdBattleRoom | null>>();
 
 function collectLocalSubmissions(
   roomCode: string,
@@ -574,9 +575,15 @@ export const birdBattleRoomService = {
     });
   },
 
-  async enterAttackPhase(roomCode: string): Promise<BirdBattleRoom | null> {
+  async enterAttackPhase(
+    roomCode: string,
+    expectedQuestionIndex?: number
+  ): Promise<BirdBattleRoom | null> {
     const room = await this.getRoom(roomCode);
     if (!room || room.status !== 'playing') return room;
+    if (expectedQuestionIndex !== undefined && room.currentQuestionIndex !== expectedQuestionIndex) {
+      return room;
+    }
     return persistBirdRoom({
       ...room,
       status: 'attack_phase',
@@ -713,61 +720,116 @@ export const birdBattleRoomService = {
     });
   },
 
-  async advanceNextQuestionOrFinish(roomCode: string): Promise<BirdBattleRoom | null> {
-    const room = await this.getRoom(roomCode);
-    if (!room) return null;
-    if (room.status === 'finished') return room;
+  async advanceNextQuestionOrFinish(
+    roomCode: string,
+    expectedQuestionIndex?: number
+  ): Promise<BirdBattleRoom | null> {
+    const clean = sanitizeRoomCode(roomCode);
+    const lockKey = `${clean}:${expectedQuestionIndex ?? 'current'}`;
+    const existingPromise = inFlightBirdAdvances.get(lockKey);
+    if (existingPromise) return existingPromise;
 
-    // Never advance while any projectile physics shot is unresolved
-    if (room.launches.some((l) => !l.resolved)) {
-      return room;
-    }
+    const run = (async (): Promise<BirdBattleRoom | null> => {
+      if (supabase && clean.length === 6 && expectedQuestionIndex !== undefined) {
+        try {
+          const { data, error } = await supabase.rpc('advance_bird_battle_question', {
+            p_room_code: clean,
+            p_expected_index: expectedQuestionIndex,
+            p_total_questions: BIRD_BATTLE_QUESTION_COUNT,
+          });
+          if (!error && data) {
+            const synced = data as BirdBattleRoom;
+            if (synced.status === 'finished') {
+              const batchScores = synced.participants.map((p) => {
+                const pSubs = synced.submissions.filter((s) => s.playerId === p.playerId);
+                const pCorrect = pSubs.filter((s) => s.isCorrect).length;
+                const teamScore = p.teamId === 'BLUE' ? synced.blueScore : synced.orangeScore;
+                return {
+                  gameId: 'bird_strike' as const,
+                  playerId: p.playerId,
+                  studentName: p.studentName,
+                  teamId: p.teamId,
+                  score: teamScore + pCorrect * 100,
+                  correctCount: pCorrect,
+                  totalQuestions: BIRD_BATTLE_QUESTION_COUNT,
+                  won: synced.winnerTeam === p.teamId,
+                  details: { roomCode: clean },
+                  idempotencyKey: `bird_score:${clean}:${p.playerId}`,
+                };
+              });
+              void apiService.recordGameScoresBatch(batchScores);
+            }
+            saveLocalBirdRoom(synced);
+            return synced;
+          }
+        } catch {
+          // fall through to getRoom + persistBirdRoom
+        }
+      }
 
-    // Expire any unlaunched birds after timeout/advance only when moving cleanly to next round or finish
-    const outcome = evaluateBirdBattleOutcome(
-      room.blueHealth,
-      room.orangeHealth,
-      room.currentQuestionIndex,
-      true,
-      BIRD_BATTLE_QUESTION_COUNT
-    );
+      const room = await this.getRoom(clean);
+      if (!room) return null;
+      if (room.status === 'finished' || room.status !== 'attack_phase') return room;
+      if (expectedQuestionIndex !== undefined && room.currentQuestionIndex !== expectedQuestionIndex) {
+        return room;
+      }
 
-    if (outcome.finished) {
-      const batchScores = room.participants.map((p) => {
-        const pSubs = room.submissions.filter((s) => s.playerId === p.playerId);
-        const pCorrect = pSubs.filter((s) => s.isCorrect).length;
-        const teamScore = p.teamId === 'BLUE' ? room.blueScore : room.orangeScore;
-        return {
-          gameId: 'bird_strike' as const,
-          playerId: p.playerId,
-          studentName: p.studentName,
-          teamId: p.teamId,
-          score: teamScore + pCorrect * 100,
-          correctCount: pCorrect,
-          totalQuestions: BIRD_BATTLE_QUESTION_COUNT,
-          won: outcome.winnerTeam === p.teamId,
-          details: { roomCode },
-          idempotencyKey: `bird_score:${roomCode}:${p.playerId}`,
-        };
-      });
-      void apiService.recordGameScoresBatch(batchScores);
+      // Never advance while any projectile physics shot is unresolved
+      if (room.launches.some((l) => !l.resolved)) {
+        return room;
+      }
+
+      // Expire any unlaunched birds after timeout/advance only when moving cleanly to next round or finish
+      const outcome = evaluateBirdBattleOutcome(
+        room.blueHealth,
+        room.orangeHealth,
+        room.currentQuestionIndex,
+        true,
+        BIRD_BATTLE_QUESTION_COUNT
+      );
+
+      if (outcome.finished) {
+        const batchScores = room.participants.map((p) => {
+          const pSubs = room.submissions.filter((s) => s.playerId === p.playerId);
+          const pCorrect = pSubs.filter((s) => s.isCorrect).length;
+          const teamScore = p.teamId === 'BLUE' ? room.blueScore : room.orangeScore;
+          return {
+            gameId: 'bird_strike' as const,
+            playerId: p.playerId,
+            studentName: p.studentName,
+            teamId: p.teamId,
+            score: teamScore + pCorrect * 100,
+            correctCount: pCorrect,
+            totalQuestions: BIRD_BATTLE_QUESTION_COUNT,
+            won: outcome.winnerTeam === p.teamId,
+            details: { roomCode: clean },
+            idempotencyKey: `bird_score:${clean}:${p.playerId}`,
+          };
+        });
+        void apiService.recordGameScoresBatch(batchScores);
+        return persistBirdRoom({
+          ...room,
+          status: 'finished',
+          winnerTeam: outcome.winnerTeam,
+          eliminatedTeam: outcome.eliminatedTeam,
+          endReason: outcome.endReason,
+          finishedAt: Date.now(),
+        });
+      }
+
       return persistBirdRoom({
         ...room,
-        status: 'finished',
-        winnerTeam: outcome.winnerTeam,
-        eliminatedTeam: outcome.eliminatedTeam,
-        endReason: outcome.endReason,
-        finishedAt: Date.now(),
+        status: 'playing',
+        currentQuestionIndex: room.currentQuestionIndex + 1,
+        questionStartedAt: Date.now(),
+        attackStartedAt: null,
       });
-    }
-
-    return persistBirdRoom({
-      ...room,
-      status: 'playing',
-      currentQuestionIndex: room.currentQuestionIndex + 1,
-      questionStartedAt: Date.now(),
-      attackStartedAt: null,
+    })().finally(() => {
+      inFlightBirdAdvances.delete(lockKey);
     });
+
+    inFlightBirdAdvances.set(lockKey, run);
+    return run;
   },
 
   async markConnection(

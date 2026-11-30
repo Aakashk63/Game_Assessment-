@@ -27,6 +27,7 @@ import {
 const SAT_ROOM_PREFIX = 'edugames_sat_room_';
 const SAT_SUB_PREFIX = 'edugames_sat_sub_';
 const SAT_CHANNEL_NAME = 'edugames_sat_battle_sync';
+const inFlightSatAdvances = new Map<string, Promise<SatBattleRoom | null>>();
 
 function collectLocalSubmissions(roomCode: string, baseSubmissions: SatRoomSubmission[]): SatRoomSubmission[] {
   if (typeof window === 'undefined') return baseSubmissions;
@@ -400,7 +401,26 @@ export const satRoomService = {
     roomCode: string,
     targetStatus: 'instructions' | 'countdown' | 'playing'
   ): Promise<SatBattleRoom | null> {
-    const room = await this.getRoom(roomCode);
+    const clean = sanitizeRoomCode(roomCode);
+    const fromStatus = targetStatus === 'instructions' ? 'lobby' : targetStatus === 'countdown' ? 'instructions' : 'countdown';
+    if (supabase && clean.length === 6) {
+      try {
+        const { data, error } = await supabase.rpc('transition_sat_battle_phase', {
+          p_room_code: clean,
+          p_from_status: fromStatus,
+          p_to_status: targetStatus,
+          p_expected_index: null,
+        });
+        if (!error && data) {
+          const synced = fromDbRow(data as Record<string, unknown>);
+          saveLocalSatRoom(synced);
+          return synced;
+        }
+      } catch {
+        // fallback to persistSatRoom
+      }
+    }
+    const room = await this.getRoom(clean);
     if (!room) return null;
     const now = Date.now();
     return persistSatRoom({
@@ -575,56 +595,154 @@ export const satRoomService = {
     });
   },
 
-  async enterQuestionReview(roomCode: string): Promise<SatBattleRoom | null> {
-    const room = await this.getRoom(roomCode);
-    if (!room || room.status !== 'playing') return room;
-    return persistSatRoom({ ...room, status: 'question_review' });
-  },
-
-  async advanceNextQuestionOrFinish(roomCode: string): Promise<SatBattleRoom | null> {
-    const room = await this.getRoom(roomCode);
-    if (!room) return null;
-    if (room.status === 'finished') return room;
-
-    const activeQuestions = getActiveSatQuestions('sat_challenge');
-    if (room.currentQuestionIndex + 1 < activeQuestions.length) {
-      return persistSatRoom({
-        ...room,
-        status: 'playing',
-        currentQuestionIndex: room.currentQuestionIndex + 1,
-        questionStartedAt: Date.now(),
-      });
+  async enterQuestionReview(
+    roomCode: string,
+    expectedQuestionIndex?: number
+  ): Promise<SatBattleRoom | null> {
+    const clean = sanitizeRoomCode(roomCode);
+    if (supabase && clean.length === 6) {
+      try {
+        const { data, error } = await supabase.rpc('transition_sat_battle_phase', {
+          p_room_code: clean,
+          p_from_status: 'playing',
+          p_to_status: 'question_review',
+          p_expected_index: expectedQuestionIndex ?? null,
+        });
+        if (!error && data) {
+          const synced = fromDbRow(data as Record<string, unknown>);
+          saveLocalSatRoom(synced);
+          return synced;
+        }
+      } catch {
+        // fallback to read-update
+      }
     }
-
+    const room = await this.getRoom(clean);
+    if (!room || room.status !== 'playing') return room;
+    if (expectedQuestionIndex !== undefined && room.currentQuestionIndex !== expectedQuestionIndex) {
+      return room;
+    }
     const blue = computeTeamStanding('BLUE', room.participants, room.submissions);
     const orange = computeTeamStanding('ORANGE', room.participants, room.submissions);
-    const winnerTeam = determineWinningTeam(blue, orange);
-
-    const batchScores = room.participants.map((p) => {
-      const pSubs = room.submissions.filter((s) => s.playerId === p.playerId);
-      const pScore = pSubs.reduce((acc, s) => acc + s.pointsAwarded, 0);
-      const pCorrect = pSubs.filter((s) => s.isCorrect).length;
-      return {
-        gameId: 'sat_challenge' as const,
-        playerId: p.playerId,
-        studentName: p.studentName,
-        teamId: p.teamId,
-        score: pScore,
-        correctCount: pCorrect,
-        totalQuestions: activeQuestions.length,
-        won: winnerTeam === p.teamId,
-        details: { roomCode },
-        idempotencyKey: `sat_score:${roomCode}:${p.playerId}`,
-      };
-    });
-    void apiService.recordGameScoresBatch(batchScores);
-
     return persistSatRoom({
       ...room,
-      status: 'finished',
-      winnerTeam,
-      finishedAt: Date.now(),
+      status: 'question_review',
+      blueEnergy: blue.energyPercent,
+      orangeEnergy: orange.energyPercent,
+      blueScore: blue.normalizedScore,
+      orangeScore: orange.normalizedScore,
     });
+  },
+
+  async advanceNextQuestionOrFinish(
+    roomCode: string,
+    expectedQuestionIndex?: number
+  ): Promise<SatBattleRoom | null> {
+    const clean = sanitizeRoomCode(roomCode);
+    const lockKey = `${clean}:${expectedQuestionIndex ?? 'current'}`;
+    const existingPromise = inFlightSatAdvances.get(lockKey);
+    if (existingPromise) return existingPromise;
+
+    const run = (async (): Promise<SatBattleRoom | null> => {
+      const activeQuestions = getActiveSatQuestions('sat_challenge');
+
+      if (supabase && clean.length === 6 && expectedQuestionIndex !== undefined) {
+        try {
+          const { data, error } = await supabase.rpc('advance_sat_battle_question', {
+            p_room_code: clean,
+            p_expected_index: expectedQuestionIndex,
+            p_total_questions: activeQuestions.length,
+          });
+          if (!error && data) {
+            const synced = fromDbRow(data as Record<string, unknown>);
+            if (synced.status === 'finished') {
+              const batchScores = synced.participants.map((p) => {
+                const pSubs = synced.submissions.filter((s) => s.playerId === p.playerId);
+                const pScore = pSubs.reduce((acc, s) => acc + s.pointsAwarded, 0);
+                const pCorrect = pSubs.filter((s) => s.isCorrect).length;
+                return {
+                  gameId: 'sat_challenge' as const,
+                  playerId: p.playerId,
+                  studentName: p.studentName,
+                  teamId: p.teamId,
+                  score: pScore,
+                  correctCount: pCorrect,
+                  totalQuestions: activeQuestions.length,
+                  won: synced.winnerTeam === p.teamId,
+                  details: { roomCode: clean },
+                  idempotencyKey: `sat_score:${clean}:${p.playerId}`,
+                };
+              });
+              void apiService.recordGameScoresBatch(batchScores);
+            }
+            saveLocalSatRoom(synced);
+            return synced;
+          }
+        } catch {
+          // fallback to local / REST path
+        }
+      }
+
+      const room = await this.getRoom(clean);
+      if (!room) return null;
+      if (room.status === 'finished' || room.status !== 'question_review') return room;
+      if (expectedQuestionIndex !== undefined && room.currentQuestionIndex !== expectedQuestionIndex) {
+        return room;
+      }
+
+      const blue = computeTeamStanding('BLUE', room.participants, room.submissions);
+      const orange = computeTeamStanding('ORANGE', room.participants, room.submissions);
+
+      if (room.currentQuestionIndex + 1 < activeQuestions.length) {
+        return persistSatRoom({
+          ...room,
+          status: 'playing',
+          currentQuestionIndex: room.currentQuestionIndex + 1,
+          questionStartedAt: Date.now(),
+          blueEnergy: blue.energyPercent,
+          orangeEnergy: orange.energyPercent,
+          blueScore: blue.normalizedScore,
+          orangeScore: orange.normalizedScore,
+        });
+      }
+
+      const winnerTeam = determineWinningTeam(blue, orange);
+
+      const batchScores = room.participants.map((p) => {
+        const pSubs = room.submissions.filter((s) => s.playerId === p.playerId);
+        const pScore = pSubs.reduce((acc, s) => acc + s.pointsAwarded, 0);
+        const pCorrect = pSubs.filter((s) => s.isCorrect).length;
+        return {
+          gameId: 'sat_challenge' as const,
+          playerId: p.playerId,
+          studentName: p.studentName,
+          teamId: p.teamId,
+          score: pScore,
+          correctCount: pCorrect,
+          totalQuestions: activeQuestions.length,
+          won: winnerTeam === p.teamId,
+          details: { roomCode: clean },
+          idempotencyKey: `sat_score:${clean}:${p.playerId}`,
+        };
+      });
+      void apiService.recordGameScoresBatch(batchScores);
+
+      return persistSatRoom({
+        ...room,
+        status: 'finished',
+        winnerTeam,
+        blueEnergy: blue.energyPercent,
+        orangeEnergy: orange.energyPercent,
+        blueScore: blue.normalizedScore,
+        orangeScore: orange.normalizedScore,
+        finishedAt: Date.now(),
+      });
+    })().finally(() => {
+      inFlightSatAdvances.delete(lockKey);
+    });
+
+    inFlightSatAdvances.set(lockKey, run);
+    return run;
   },
 
   async markConnection(roomCode: string, playerId: string, connected: boolean): Promise<SatBattleRoom | null> {

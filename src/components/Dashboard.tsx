@@ -36,22 +36,26 @@ export function Dashboard({
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 md:gap-5 w-full max-w-[1620px] px-4">
-        <button type="button" onClick={onSelectTugOfWar} className={`${cardBase} bg-emerald-500 text-white`}>
-          <div className="absolute top-4 left-4 bg-white/20 backdrop-blur-md px-3 py-1 rounded-full border border-white/20">
+        <button
+          type="button"
+          onClick={onSelectTugOfWar}
+          className={`${cardBase} bg-slate-900 text-white justify-end p-0`}
+        >
+          <img
+            src="/tug-of-war-cover.jpg"
+            alt="Tug of War Team Challenge Cover"
+            className="absolute inset-0 w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-500"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/25 to-transparent" />
+          <div className="absolute top-4 left-4 bg-white/20 backdrop-blur-md px-3 py-1 rounded-full border border-white/20 z-10">
             <span className="text-[9px] font-black text-white uppercase tracking-widest">Multiplayer</span>
           </div>
-          <div className="mb-3 w-44 h-20 flex items-center justify-center group-hover:scale-105 transition-transform">
-            <svg viewBox="0 0 240 100" className="w-full h-full" aria-hidden="true">
-              <line x1="25" y1="62" x2="215" y2="62" stroke="#fde68a" strokeWidth="6" strokeLinecap="round" />
-              <polygon points="120,48 113,60 127,60" fill="#ef4444" />
-              <circle cx="55" cy="36" r="14" fill="#1d4ed8" />
-              <rect x="43" y="50" width="24" height="28" rx="8" fill="#2563eb" />
-              <circle cx="185" cy="36" r="14" fill="#b91c1c" />
-              <rect x="173" y="50" width="24" height="28" rx="8" fill="#dc2626" />
-            </svg>
+          <div className="relative z-10 w-full p-5 pt-8 text-center">
+            <h3 className="text-lg md:text-xl font-black tracking-tight uppercase drop-shadow">Tug of War</h3>
+            <p className="mt-1 text-white/90 text-[10px] font-bold uppercase tracking-wide drop-shadow">
+              Academic Battle
+            </p>
           </div>
-          <h3 className="text-lg md:text-xl font-black tracking-tight uppercase">Tug of War</h3>
-          <p className="mt-1.5 text-white/85 text-[10px] font-bold uppercase tracking-wide">Academic Battle</p>
         </button>
 
         <button type="button" onClick={onSelectOnlineTugOfWar} className={`${cardBase} bg-sky-600 text-white`}>
