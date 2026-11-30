@@ -915,28 +915,41 @@ export function Skybound3DScene({
       const t = clock.elapsedTime;
       const st = stateRef.current;
 
-      // Smoothly race along track (-3.0 .. +6.2 toward the Energy Gate)
-      const targetBlueX = -3.0 + (st.blueEnergy / 100) * 9.0;
-      const targetOrangeX = -3.0 + (st.orangeEnergy / 100) * 9.0;
-      blueX += (targetBlueX - blueX) * Math.min(1, dt * 4);
-      orangeX += (targetOrangeX - orangeX) * Math.min(1, dt * 4);
+      // Smoothly race along track (-4.5 .. +6.4) with clear authoritative lead/lag separation
+      const leadDiff = st.blueEnergy - st.orangeEnergy;
+      const leadOffset = Math.max(-3.2, Math.min(3.2, leadDiff * 0.16));
+      const targetBlueX = Math.max(-4.5, Math.min(6.4, -2.5 + (st.blueEnergy / 100) * 8.5 + leadOffset));
+      const targetOrangeX = Math.max(-4.5, Math.min(6.4, -2.5 + (st.orangeEnergy / 100) * 8.5 - leadOffset));
+      blueX += (targetBlueX - blueX) * Math.min(1, dt * 4.5);
+      orangeX += (targetOrangeX - orangeX) * Math.min(1, dt * 4.5);
 
       blueVehicle.group.position.x = blueX;
       orangeVehicle.group.position.x = orangeX;
 
       if (!prefersReduced) {
-        // Hover suspension + banking roll
-        blueVehicle.group.position.y = 0.24 + Math.sin(t * 3.6) * 0.08;
-        orangeVehicle.group.position.y = 0.24 + Math.sin(t * 3.6 + 1.5) * 0.08;
+        const blueLeading = leadDiff > 0;
+        const orangeLeading = leadDiff < 0;
+        const tied = leadDiff === 0;
+
+        // Hover suspension + banking roll + leader forward lean / trailing resistance
+        blueVehicle.group.position.y =
+          0.24 + Math.sin(t * (blueLeading ? 4.4 : 3.4)) * (blueLeading ? 0.1 : 0.06);
+        orangeVehicle.group.position.y =
+          0.24 + Math.sin(t * (orangeLeading ? 4.4 : 3.4) + 1.5) * (orangeLeading ? 0.1 : 0.06);
         blueVehicle.group.rotation.x = Math.sin(t * 2.2) * 0.06;
         orangeVehicle.group.rotation.x = Math.cos(t * 2.2) * 0.06;
+
+        const targetBluePitch = tied ? 0 : blueLeading ? -0.09 : 0.08 + Math.sin(t * 11) * 0.025;
+        const targetOrangePitch = tied ? 0 : orangeLeading ? -0.09 : 0.08 + Math.cos(t * 11) * 0.025;
+        blueVehicle.group.rotation.z += (targetBluePitch - blueVehicle.group.rotation.z) * Math.min(1, dt * 6);
+        orangeVehicle.group.rotation.z += (targetOrangePitch - orangeVehicle.group.rotation.z) * Math.min(1, dt * 6);
 
         const blueBoosting = st.blueAnimState === 'celebrate' || pulseBoost > 0.1;
         const orangeBoosting = st.orangeAnimState === 'celebrate' || pulseBoost > 0.1;
         pulseBoost = Math.max(0, pulseBoost - dt * 1.8);
 
-        const bFlame = blueBoosting ? 1.85 : 1.0 + Math.sin(t * 26) * 0.22;
-        const oFlame = orangeBoosting ? 1.85 : 1.0 + Math.cos(t * 26) * 0.22;
+        const bFlame = blueBoosting ? 1.85 : blueLeading ? 1.45 + Math.sin(t * 26) * 0.22 : tied ? 1.0 + Math.sin(t * 26) * 0.22 : 0.72 + Math.sin(t * 18) * 0.12;
+        const oFlame = orangeBoosting ? 1.85 : orangeLeading ? 1.45 + Math.cos(t * 26) * 0.22 : tied ? 1.0 + Math.cos(t * 26) * 0.22 : 0.72 + Math.cos(t * 18) * 0.12;
         blueVehicle.flameL.scale.set(bFlame, 1, 1);
         blueVehicle.flameR.scale.set(bFlame, 1, 1);
         orangeVehicle.flameL.scale.set(oFlame, 1, 1);
