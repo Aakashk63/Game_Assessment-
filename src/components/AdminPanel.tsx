@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   ArrowLeft,
   Award,
@@ -75,7 +75,16 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
   const [uploading, setUploading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
 
-  const loadOverview = async () => {
+  const loadingRef = useRef(false);
+  const queuedRefreshRef = useRef(false);
+  const debounceTimerRef = useRef<number | null>(null);
+
+  const loadOverview = useCallback(async () => {
+    if (loadingRef.current) {
+      queuedRefreshRef.current = true;
+      return;
+    }
+    loadingRef.current = true;
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -84,24 +93,38 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to fetch admin overview.');
     } finally {
+      loadingRef.current = false;
       setLoading(false);
+      if (queuedRefreshRef.current) {
+        queuedRefreshRef.current = false;
+        void loadOverview();
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (!unlocked) return;
-    loadOverview();
-    const unsub = apiService.subscribeAdminUpdates(() => {
-      loadOverview();
-    });
+    void loadOverview();
+    const scheduleDebouncedRefresh = () => {
+      if (debounceTimerRef.current !== null) return;
+      debounceTimerRef.current = window.setTimeout(() => {
+        debounceTimerRef.current = null;
+        void loadOverview();
+      }, 600);
+    };
+    const unsub = apiService.subscribeAdminUpdates(scheduleDebouncedRefresh);
     const poll = window.setInterval(() => {
-      loadOverview();
-    }, 4000);
+      void loadOverview();
+    }, 5000);
     return () => {
       unsub();
       window.clearInterval(poll);
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
     };
-  }, [unlocked]);
+  }, [unlocked, loadOverview]);
 
   const handleUnlock = (code?: string) => {
     const val = (code ?? passcode).trim().toUpperCase();
@@ -416,6 +439,7 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
                   <thead>
                     <tr className="border-b border-slate-800 text-slate-400 uppercase text-[10px] tracking-wider">
                       <th className="py-2 pr-4">Member</th>
+                      <th className="py-2 pr-4">Team / Room</th>
                       <th className="py-2 pr-4">Game</th>
                       <th className="py-2 pr-4">Score</th>
                       <th className="py-2 pr-4">Correct</th>
@@ -423,9 +447,32 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredScores.map((s) => (
+                    {filteredScores.map((s) => {
+                      const roomCode =
+                        s.details && typeof s.details.roomCode === 'string'
+                          ? s.details.roomCode
+                          : null;
+                      return (
                       <tr key={s.id} className="border-b border-slate-800/60">
                         <td className="py-2 pr-4 font-bold text-white">{s.studentName}</td>
+                        <td className="py-2 pr-4 text-slate-300">
+                          {s.teamId ? (
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-black uppercase mr-1.5 ${
+                                s.teamId === 'BLUE'
+                                  ? 'bg-blue-500/20 text-blue-300'
+                                  : 'bg-orange-500/20 text-orange-300'
+                              }`}
+                            >
+                              {s.teamId}
+                            </span>
+                          ) : null}
+                          {roomCode ? (
+                            <span className="text-[10px] font-mono text-slate-400">#{roomCode}</span>
+                          ) : !s.teamId ? (
+                            <span className="text-slate-500">—</span>
+                          ) : null}
+                        </td>
                         <td className="py-2 pr-4 text-indigo-300 font-semibold">
                           {GAME_LABELS[s.gameId] || s.gameId}
                         </td>
@@ -449,7 +496,8 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
                           )}
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

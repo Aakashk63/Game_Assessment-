@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Copy, Globe, Play, Trophy, Users } from 'lucide-react';
 import { CURRICULA } from '../data/curricula';
 import {
@@ -31,6 +31,7 @@ export function OnlineTugGame({ registeredName, onBack }: OnlineTugGameProps) {
   const [feedback, setFeedback] = useState<'correct' | 'wrong' | null>(null);
   const [copied, setCopied] = useState(false);
   const [showReport, setShowReport] = useState(false);
+  const recordedMatchRef = useRef<string | null>(null);
 
   const myTeam: Team | null = useMemo(() => {
     if (!room) return null;
@@ -46,6 +47,25 @@ export function OnlineTugGame({ registeredName, onBack }: OnlineTugGameProps) {
     });
     return unsub;
   }, [room?.room_code]);
+
+  useEffect(() => {
+    if (!room || room.status !== 'finished' || !myTeam) return;
+    const matchKey = `${room.room_code}:${playerId}`;
+    if (recordedMatchRef.current === matchKey) return;
+    recordedMatchRef.current = matchKey;
+    const myScore = myTeam === Team.TEAM_A ? room.score_a : room.score_b;
+    void apiService.recordGameScore({
+      gameId: 'online_tug',
+      playerId,
+      studentName: playerName || 'Player',
+      teamId: myTeam === Team.TEAM_A ? 'BLUE' : 'ORANGE',
+      score: myScore * 100,
+      correctCount: myScore,
+      won: room.winner === myTeam,
+      details: { roomCode: room.room_code },
+      idempotencyKey: `tug_score:${room.room_code}:${playerId}`,
+    });
+  }, [room, myTeam, playerId, playerName]);
 
   const handleCreate = async () => {
     setLoading(true);
@@ -122,6 +142,7 @@ export function OnlineTugGame({ registeredName, onBack }: OnlineTugGameProps) {
         gameId: 'online_tug',
         playerId,
         studentName: playerName || 'Player',
+        teamId: myTeam === Team.TEAM_A ? 'BLUE' : 'ORANGE',
         questionId: currentQ.topicId || 1,
         questionText: currentQ.prompt || '',
         selectedOption: submitted,
@@ -129,18 +150,8 @@ export function OnlineTugGame({ registeredName, onBack }: OnlineTugGameProps) {
         correctOption: String(currentQ.answer),
         isCorrect,
         pointsAwarded: isCorrect ? 100 : 0,
+        idempotencyKey: `tug_ans:${updated.room_code}:${playerId}:${updated.attempts?.length ?? Date.now()}`,
       });
-      if (updated.status === 'finished') {
-        const myScore = myTeam === Team.TEAM_A ? updated.score_a : updated.score_b;
-        void apiService.recordGameScore({
-          gameId: 'online_tug',
-          playerId,
-          studentName: playerName || 'Player',
-          score: myScore * 100,
-          correctCount: myScore,
-          won: updated.winner === myTeam,
-        });
-      }
     }
     window.setTimeout(() => {
       setFeedback(null);

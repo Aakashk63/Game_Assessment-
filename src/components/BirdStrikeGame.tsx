@@ -63,6 +63,7 @@ export function BirdStrikeGame({
   const [cameraViewMode, setCameraViewMode] = useState<'auto' | 'overview' | 'slingshot'>('auto');
   const [launchError, setLaunchError] = useState<string | null>(null);
   const attackDelayRef = useRef<number | null>(null);
+  const transitionLockRef = useRef<string | null>(null);
 
   const [questions, setQuestions] = useState(() => getBirdBattleQuestions());
   const currentQuestion = questions[room.currentQuestionIndex] ?? questions[0];
@@ -130,10 +131,12 @@ export function BirdStrikeGame({
       }
       return;
     }
-    if (isBirdQuestionPhaseComplete(room, nowMs)) {
+    const key = `attack:${room.roomCode}:${room.currentQuestionIndex}`;
+    if (isBirdQuestionPhaseComplete(room, nowMs) && transitionLockRef.current !== key) {
       if (attackDelayRef.current === null) {
         attackDelayRef.current = window.setTimeout(() => {
           attackDelayRef.current = null;
+          transitionLockRef.current = key;
           birdBattleRoomService.enterAttackPhase(room.roomCode).then((next) => {
             if (next) setRoom(next);
           });

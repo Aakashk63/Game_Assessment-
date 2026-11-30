@@ -163,8 +163,8 @@ async function loadUnifiedStore() {
   if (!sb) return loadLocalStore();
 
   const [scoreRows, ansRows, bankRows] = await Promise.all([
-    sbFetch('game_scores?select=*&order=recorded_at.desc&limit=1000'),
-    sbFetch('game_question_answers?select=*&order=submitted_at.desc&limit=2000'),
+    sbFetch('game_scores?select=*&order=recorded_at.desc&limit=2000'),
+    sbFetch('game_question_answers?select=*&order=submitted_at.desc&limit=5000'),
     sbFetch('custom_question_banks?select=*'),
   ]);
 
@@ -191,12 +191,14 @@ function buildMemberSummaries(scores, answers) {
   const members = new Map();
 
   const ensureMember = (studentName, playerId) => {
-    const key = (studentName || playerId || 'Unknown').trim().toLowerCase();
+    const cleanName = (studentName || 'Unknown').trim();
+    const cleanPid = (playerId || '').trim();
+    const key = cleanPid ? `${cleanName.toLowerCase()}::${cleanPid}` : cleanName.toLowerCase();
     if (!members.has(key)) {
       members.set(key, {
         key,
-        studentName: (studentName || 'Unknown').trim(),
-        playerId: playerId || key,
+        studentName: cleanName,
+        playerId: cleanPid || key,
         highestScore: 0,
         totalPoints: 0,
         gamesPlayed: 0,
@@ -273,6 +275,112 @@ export async function handleApiRequest(req, res) {
         };
       });
       sendJson(res, 200, { games: summary, storage: usingSupabase ? 'supabase' : 'local' });
+      return true;
+    }
+
+    // POST /api/games/batch -> bulk-insert scores & answers with load-balanced single round-trip
+    if (req.method === 'POST' && path === '/api/games/batch') {
+      const body = await readJsonBody(req);
+      const rawScores = Array.isArray(body.scores) ? body.scores : [];
+      const rawAnswers = Array.isArray(body.answers) ? body.answers : [];
+
+      const validScores = rawScores
+        .filter((s) => s && VALID_GAMES.has(s.gameId))
+        .map((s) => ({
+          id: `score_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          gameId: s.gameId,
+          playerId: String(s.playerId || 'anon'),
+          studentName: String(s.studentName || 'Student').trim() || 'Student',
+          teamId: s.teamId || null,
+          score: Number(s.score || 0),
+          maxScore: s.maxScore !== undefined ? Number(s.maxScore) : null,
+          correctCount: s.correctCount !== undefined ? Number(s.correctCount) : null,
+          totalQuestions: s.totalQuestions !== undefined ? Number(s.totalQuestions) : null,
+          won: typeof s.won === 'boolean' ? s.won : null,
+          details: s.details || null,
+          recordedAt: Date.now(),
+        }));
+
+      const validAnswers = rawAnswers
+        .filter((a) => a && VALID_GAMES.has(a.gameId))
+        .map((a) => ({
+          id: `ans_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          gameId: a.gameId,
+          playerId: String(a.playerId || 'anon'),
+          studentName: String(a.studentName || 'Student').trim() || 'Student',
+          teamId: a.teamId || null,
+          questionId: String(a.questionId ?? ''),
+          questionText: String(a.questionText || ''),
+          selectedOption: String(a.selectedOption || ''),
+          selectedText: String(a.selectedText || ''),
+          correctOption: String(a.correctOption || ''),
+          correctText: String(a.correctText || ''),
+          isCorrect: Boolean(a.isCorrect),
+          pointsAwarded: Number(a.pointsAwarded || 0),
+          submittedAt: Date.now(),
+        }));
+
+      if (usingSupabase) {
+        const ops = [];
+        if (validScores.length > 0) {
+          ops.push(
+            sbFetch('game_scores', {
+              method: 'POST',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify(
+                validScores.map((entry) => ({
+                  game_id: entry.gameId,
+                  player_id: entry.playerId,
+                  student_name: entry.studentName,
+                  team_id: entry.teamId,
+                  score: entry.score,
+                  max_score: entry.maxScore,
+                  correct_count: entry.correctCount,
+                  total_questions: entry.totalQuestions,
+                  won: entry.won,
+                  details: entry.details,
+                }))
+              ),
+            })
+          );
+        }
+        if (validAnswers.length > 0) {
+          ops.push(
+            sbFetch('game_question_answers', {
+              method: 'POST',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify(
+                validAnswers.map((entry) => ({
+                  game_id: entry.gameId,
+                  player_id: entry.playerId,
+                  student_name: entry.studentName,
+                  team_id: entry.teamId,
+                  question_id: entry.questionId,
+                  question_text: entry.questionText,
+                  selected_option: entry.selectedOption,
+                  selected_text: entry.selectedText,
+                  correct_option: entry.correctOption,
+                  correct_text: entry.correctText,
+                  is_correct: entry.isCorrect,
+                  points_awarded: entry.pointsAwarded,
+                }))
+              ),
+            })
+          );
+        }
+        await Promise.all(ops);
+      } else if (validScores.length > 0 || validAnswers.length > 0) {
+        const store = loadLocalStore();
+        store.scores.push(...validScores);
+        store.answers.push(...validAnswers);
+        saveLocalStore(store);
+      }
+
+      sendJson(res, 201, {
+        ok: true,
+        scoresInserted: validScores.length,
+        answersInserted: validAnswers.length,
+      });
       return true;
     }
 

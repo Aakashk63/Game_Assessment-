@@ -488,6 +488,21 @@ export const satRoomService = {
           p_points_awarded: isCorrect ? POINTS_PER_CORRECT_ANSWER : 0,
         });
         if (!error && data) {
+          void apiService.recordQuestionAnswer({
+            gameId: 'sat_challenge',
+            playerId,
+            studentName: participant.studentName,
+            teamId: participant.teamId,
+            questionId,
+            questionText: q.question,
+            selectedOption,
+            selectedText,
+            correctOption,
+            correctText,
+            isCorrect,
+            pointsAwarded: isCorrect ? POINTS_PER_CORRECT_ANSWER : 0,
+            idempotencyKey: `sat_ans:${roomCode}:${questionId}:${playerId}`,
+          });
           return fromDbRow(data as Record<string, unknown>);
         }
       } catch {
@@ -547,6 +562,7 @@ export const satRoomService = {
       correctText,
       isCorrect,
       pointsAwarded: newSub.pointsAwarded,
+      idempotencyKey: `sat_ans:${roomCode}:${questionId}:${playerId}`,
     });
 
     return persistSatRoom({
@@ -568,6 +584,7 @@ export const satRoomService = {
   async advanceNextQuestionOrFinish(roomCode: string): Promise<SatBattleRoom | null> {
     const room = await this.getRoom(roomCode);
     if (!room) return null;
+    if (room.status === 'finished') return room;
 
     const activeQuestions = getActiveSatQuestions('sat_challenge');
     if (room.currentQuestionIndex + 1 < activeQuestions.length) {
@@ -583,12 +600,12 @@ export const satRoomService = {
     const orange = computeTeamStanding('ORANGE', room.participants, room.submissions);
     const winnerTeam = determineWinningTeam(blue, orange);
 
-    for (const p of room.participants) {
+    const batchScores = room.participants.map((p) => {
       const pSubs = room.submissions.filter((s) => s.playerId === p.playerId);
       const pScore = pSubs.reduce((acc, s) => acc + s.pointsAwarded, 0);
       const pCorrect = pSubs.filter((s) => s.isCorrect).length;
-      void apiService.recordGameScore({
-        gameId: 'sat_challenge',
+      return {
+        gameId: 'sat_challenge' as const,
         playerId: p.playerId,
         studentName: p.studentName,
         teamId: p.teamId,
@@ -596,8 +613,11 @@ export const satRoomService = {
         correctCount: pCorrect,
         totalQuestions: activeQuestions.length,
         won: winnerTeam === p.teamId,
-      });
-    }
+        details: { roomCode },
+        idempotencyKey: `sat_score:${roomCode}:${p.playerId}`,
+      };
+    });
+    void apiService.recordGameScoresBatch(batchScores);
 
     return persistSatRoom({
       ...room,

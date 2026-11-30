@@ -17,6 +17,7 @@ export interface ScoreRecordPayload {
   totalQuestions?: number;
   won?: boolean;
   details?: Record<string, unknown>;
+  idempotencyKey?: string;
 }
 
 export interface AnswerRecordPayload {
@@ -32,6 +33,7 @@ export interface AnswerRecordPayload {
   correctText?: string;
   isCorrect: boolean;
   pointsAwarded: number;
+  idempotencyKey?: string;
 }
 
 export interface AdminMemberSummary {
@@ -69,6 +71,11 @@ export interface AdminOverviewData {
 }
 
 const ADMIN_SYNC_CHANNEL = 'edugames_admin_realtime';
+const OUTBOX_SCORES_KEY = 'edugames_outbox_scores_v1';
+const OUTBOX_ANSWERS_KEY = 'edugames_outbox_answers_v1';
+const SENT_KEYS_KEY = 'edugames_sent_idempotency_v1';
+const BATCH_CHUNK_SIZE = 25;
+const MAX_RETRY_ATTEMPTS = 5;
 
 function notifyRealtimeSubscribers() {
   if (typeof BroadcastChannel !== 'undefined') {
@@ -78,89 +85,272 @@ function notifyRealtimeSubscribers() {
   }
 }
 
-export const apiService = {
-  async recordGameScore(payload: ScoreRecordPayload): Promise<void> {
+function readOutbox<T>(key: string, memoryFallback: T[]): T[] {
+  if (typeof localStorage === 'undefined') return [...memoryFallback];
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? (JSON.parse(raw) as T[]) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [...memoryFallback];
+  }
+}
+
+function writeOutbox<T>(key: string, items: T[], memoryTarget: T[]) {
+  memoryTarget.length = 0;
+  memoryTarget.push(...items);
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (items.length === 0) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, JSON.stringify(items.slice(-300)));
+    }
+  } catch {
+    // ignore storage quota
+  }
+}
+
+const memorySentKeys = new Set<string>();
+
+function hasSentKey(idempotencyKey?: string): boolean {
+  if (!idempotencyKey) return false;
+  if (memorySentKeys.has(idempotencyKey)) return true;
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    const raw = localStorage.getItem(SENT_KEYS_KEY);
+    if (!raw) return false;
+    const list = JSON.parse(raw) as string[];
+    return Array.isArray(list) && list.includes(idempotencyKey);
+  } catch {
+    return false;
+  }
+}
+
+function markSentKeys(keys: (string | undefined)[]) {
+  const valid = keys.filter((k): k is string => Boolean(k));
+  if (valid.length === 0) return;
+  for (const k of valid) {
+    memorySentKeys.add(k);
+  }
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(SENT_KEYS_KEY);
+    const prev = raw ? (JSON.parse(raw) as string[]) : [];
+    const merged = Array.from(new Set([...(Array.isArray(prev) ? prev : []), ...valid])).slice(-400);
+    localStorage.setItem(SENT_KEYS_KEY, JSON.stringify(merged));
+  } catch {
+    // ignore storage quota
+  }
+}
+
+const memoryScoreOutbox: ScoreRecordPayload[] = [];
+const memoryAnswerOutbox: AnswerRecordPayload[] = [];
+let flushPromise: Promise<void> | null = null;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let retryAttempt = 0;
+
+function mapScoreToDbRow(payload: ScoreRecordPayload) {
+  return {
+    game_id: payload.gameId,
+    player_id: payload.playerId,
+    student_name: payload.studentName,
+    team_id: payload.teamId ?? null,
+    score: payload.score,
+    max_score: payload.maxScore ?? null,
+    correct_count: payload.correctCount ?? null,
+    total_questions: payload.totalQuestions ?? null,
+    won: payload.won ?? null,
+    details: payload.details ?? null,
+  };
+}
+
+function mapAnswerToDbRow(payload: AnswerRecordPayload) {
+  return {
+    game_id: payload.gameId,
+    player_id: payload.playerId,
+    student_name: payload.studentName,
+    team_id: payload.teamId ?? null,
+    question_id: String(payload.questionId),
+    question_text: payload.questionText,
+    selected_option: payload.selectedOption,
+    selected_text: payload.selectedText,
+    correct_option: payload.correctOption,
+    correct_text: payload.correctText ?? '',
+    is_correct: payload.isCorrect,
+    points_awarded: payload.pointsAwarded,
+  };
+}
+
+async function flushChunk(scores: ScoreRecordPayload[], answers: AnswerRecordPayload[]): Promise<boolean> {
+  if (scores.length === 0 && answers.length === 0) return true;
+
+  if (supabase) {
     try {
-      if (supabase) {
-        const { error } = await supabase.from('game_scores').insert({
-          game_id: payload.gameId,
-          player_id: payload.playerId,
-          student_name: payload.studentName,
-          team_id: payload.teamId ?? null,
-          score: payload.score,
-          max_score: payload.maxScore ?? null,
-          correct_count: payload.correctCount ?? null,
-          total_questions: payload.totalQuestions ?? null,
-          won: payload.won ?? null,
-          details: payload.details ?? null,
-        });
-        if (!error) {
-          notifyRealtimeSubscribers();
-          return;
-        }
+      const ops: PromiseLike<{ error: unknown }>[] = [];
+      if (scores.length > 0) {
+        ops.push(supabase.from('game_scores').insert(scores.map(mapScoreToDbRow)));
+      }
+      if (answers.length > 0) {
+        ops.push(supabase.from('game_question_answers').insert(answers.map(mapAnswerToDbRow)));
+      }
+      const results = await Promise.all(ops);
+      if (results.every((r) => !r.error)) {
+        return true;
       }
     } catch {
-      // fallback to REST API
+      // fall through to /api/games/batch relay
     }
+  }
 
-    if (typeof fetch === 'undefined') return;
+  if (typeof fetch !== 'undefined') {
     try {
-      await fetch(`/api/games/${payload.gameId}/scores`, {
+      const res = await fetch('/api/games/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ scores, answers }),
       });
-      notifyRealtimeSubscribers();
+      if (res.ok) return true;
     } catch {
-      // network offline
+      // retry later
     }
+  }
+
+  return false;
+}
+
+function scheduleRetry() {
+  if (typeof window === 'undefined' || retryTimer !== null || retryAttempt >= MAX_RETRY_ATTEMPTS) {
+    return;
+  }
+  const baseDelay = Math.min(7000, 450 * Math.pow(2, retryAttempt));
+  const jitter = Math.floor(Math.random() * 250);
+  retryAttempt += 1;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    void flushOutbox();
+  }, baseDelay + jitter);
+}
+
+async function flushOutbox(): Promise<void> {
+  if (flushPromise) return flushPromise;
+
+  flushPromise = (async () => {
+    // Load-balanced stagger (40..160ms) so 27+ concurrent finishes don't spike simultaneously
+    if (typeof window !== 'undefined') {
+      await new Promise((r) => setTimeout(r, 40 + Math.floor(Math.random() * 120)));
+    }
+
+    let anySuccess = false;
+    while (true) {
+      const currentScores = readOutbox<ScoreRecordPayload>(OUTBOX_SCORES_KEY, memoryScoreOutbox);
+      const currentAnswers = readOutbox<AnswerRecordPayload>(OUTBOX_ANSWERS_KEY, memoryAnswerOutbox);
+      if (currentScores.length === 0 && currentAnswers.length === 0) {
+        retryAttempt = 0;
+        break;
+      }
+
+      const scoreChunk = currentScores.slice(0, BATCH_CHUNK_SIZE);
+      const answerChunk = currentAnswers.slice(0, BATCH_CHUNK_SIZE);
+      const ok = await flushChunk(scoreChunk, answerChunk);
+      if (!ok) {
+        scheduleRetry();
+        break;
+      }
+      anySuccess = true;
+      retryAttempt = 0;
+      markSentKeys([
+        ...scoreChunk.map((s) => s.idempotencyKey),
+        ...answerChunk.map((a) => a.idempotencyKey),
+      ]);
+
+      // Re-read latest outbox so items enqueued while flushChunk was in-flight are preserved
+      const latestScores = readOutbox<ScoreRecordPayload>(OUTBOX_SCORES_KEY, memoryScoreOutbox);
+      const latestAnswers = readOutbox<AnswerRecordPayload>(OUTBOX_ANSWERS_KEY, memoryAnswerOutbox);
+      writeOutbox(OUTBOX_SCORES_KEY, latestScores.slice(scoreChunk.length), memoryScoreOutbox);
+      writeOutbox(OUTBOX_ANSWERS_KEY, latestAnswers.slice(answerChunk.length), memoryAnswerOutbox);
+    }
+
+    if (anySuccess) {
+      notifyRealtimeSubscribers();
+    }
+  })().finally(() => {
+    flushPromise = null;
+  });
+
+  return flushPromise;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    retryAttempt = 0;
+    void flushOutbox();
+  });
+  window.addEventListener('pagehide', () => {
+    const scores = readOutbox<ScoreRecordPayload>(OUTBOX_SCORES_KEY, memoryScoreOutbox);
+    const answers = readOutbox<AnswerRecordPayload>(OUTBOX_ANSWERS_KEY, memoryAnswerOutbox);
+    if ((scores.length > 0 || answers.length > 0) && typeof navigator !== 'undefined' && navigator.sendBeacon) {
+      const blob = new Blob([JSON.stringify({ scores, answers })], { type: 'application/json' });
+      navigator.sendBeacon('/api/games/batch', blob);
+    }
+  });
+}
+
+function enqueueScores(payloads: ScoreRecordPayload[]): void {
+  const existing = readOutbox<ScoreRecordPayload>(OUTBOX_SCORES_KEY, memoryScoreOutbox);
+  const existingKeys = new Set(existing.map((e) => e.idempotencyKey).filter(Boolean));
+  const next = [...existing];
+  for (const p of payloads) {
+    if (p.idempotencyKey && (existingKeys.has(p.idempotencyKey) || hasSentKey(p.idempotencyKey))) {
+      continue;
+    }
+    if (p.idempotencyKey) existingKeys.add(p.idempotencyKey);
+    next.push(p);
+  }
+  writeOutbox(OUTBOX_SCORES_KEY, next, memoryScoreOutbox);
+}
+
+function enqueueAnswers(payloads: AnswerRecordPayload[]): void {
+  const existing = readOutbox<AnswerRecordPayload>(OUTBOX_ANSWERS_KEY, memoryAnswerOutbox);
+  const existingKeys = new Set(existing.map((e) => e.idempotencyKey).filter(Boolean));
+  const next = [...existing];
+  for (const p of payloads) {
+    if (p.idempotencyKey && (existingKeys.has(p.idempotencyKey) || hasSentKey(p.idempotencyKey))) {
+      continue;
+    }
+    if (p.idempotencyKey) existingKeys.add(p.idempotencyKey);
+    next.push(p);
+  }
+  writeOutbox(OUTBOX_ANSWERS_KEY, next, memoryAnswerOutbox);
+}
+
+export const apiService = {
+  async recordGameScore(payload: ScoreRecordPayload): Promise<void> {
+    enqueueScores([payload]);
+    await flushOutbox();
+  },
+
+  async recordGameScoresBatch(payloads: ScoreRecordPayload[]): Promise<void> {
+    if (payloads.length === 0) return;
+    enqueueScores(payloads);
+    await flushOutbox();
   },
 
   async recordQuestionAnswer(payload: AnswerRecordPayload): Promise<void> {
-    try {
-      if (supabase) {
-        const { error } = await supabase.from('game_question_answers').insert({
-          game_id: payload.gameId,
-          player_id: payload.playerId,
-          student_name: payload.studentName,
-          team_id: payload.teamId ?? null,
-          question_id: String(payload.questionId),
-          question_text: payload.questionText,
-          selected_option: payload.selectedOption,
-          selected_text: payload.selectedText,
-          correct_option: payload.correctOption,
-          correct_text: payload.correctText ?? '',
-          is_correct: payload.isCorrect,
-          points_awarded: payload.pointsAwarded,
-        });
-        if (!error) {
-          notifyRealtimeSubscribers();
-          return;
-        }
-      }
-    } catch {
-      // fallback to REST API
-    }
+    enqueueAnswers([payload]);
+    await flushOutbox();
+  },
 
-    if (typeof fetch === 'undefined') return;
-    try {
-      await fetch(`/api/games/${payload.gameId}/answers`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      notifyRealtimeSubscribers();
-    } catch {
-      // network offline
-    }
+  async flushPendingTelemetry(): Promise<void> {
+    await flushOutbox();
   },
 
   async fetchAdminOverview(): Promise<AdminOverviewData> {
     if (supabase) {
       try {
         const [scoresRes, ansRes, banksRes] = await Promise.all([
-          supabase.from('game_scores').select('*').order('recorded_at', { ascending: false }).limit(1000),
-          supabase.from('game_question_answers').select('*').order('submitted_at', { ascending: false }).limit(2000),
+          supabase.from('game_scores').select('*').order('recorded_at', { ascending: false }).limit(2000),
+          supabase.from('game_question_answers').select('*').order('submitted_at', { ascending: false }).limit(5000),
           supabase.from('custom_question_banks').select('*'),
         ]);
         if (!scoresRes.error && !ansRes.error && !banksRes.error) {
@@ -198,12 +388,14 @@ export const apiService = {
 
           const membersMap = new Map<string, AdminMemberSummary>();
           const ensure = (studentName: string, playerId: string) => {
-            const key = studentName.trim().toLowerCase() || playerId;
+            const cleanName = studentName.trim() || 'Student';
+            const cleanPid = playerId.trim();
+            const key = cleanPid ? `${cleanName.toLowerCase()}::${cleanPid}` : cleanName.toLowerCase();
             if (!membersMap.has(key)) {
               membersMap.set(key, {
                 key,
-                studentName: studentName.trim() || 'Student',
-                playerId,
+                studentName: cleanName,
+                playerId: cleanPid || key,
                 highestScore: 0,
                 totalPoints: 0,
                 gamesPlayed: 0,

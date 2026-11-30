@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -59,6 +59,7 @@ export function SatMultiplayerGame({
   const [selectedOption, setSelectedOption] = useState<SatOptionLetter | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [nowMs, setNowMs] = useState(Date.now());
+  const transitionLockRef = useRef<string | null>(null);
 
   const [satQuestions, setSatQuestions] = useState(() => getActiveSatQuestions('sat_challenge'));
   const isHost = room.hostPlayerId === session.playerId;
@@ -119,17 +120,21 @@ export function SatMultiplayerGame({
   // Host transitions countdown -> playing automatically when countdown completes
   useEffect(() => {
     if (!isHost || room.status !== 'countdown' || !room.countdownEndsAt) return;
-    if (nowMs >= room.countdownEndsAt) {
+    const key = `countdown:${room.roomCode}:${room.currentQuestionIndex}`;
+    if (nowMs >= room.countdownEndsAt && transitionLockRef.current !== key) {
+      transitionLockRef.current = key;
       satRoomService.startInstructionsOrCountdown(room.roomCode, 'playing').then((next) => {
         if (next) setRoom(next);
       });
     }
-  }, [isHost, room.status, room.countdownEndsAt, room.roomCode, nowMs]);
+  }, [isHost, room.status, room.countdownEndsAt, room.roomCode, room.currentQuestionIndex, nowMs]);
 
   // Host transitions playing -> question_review when all connected players submit or timer expires
   useEffect(() => {
     if (!isHost || room.status !== 'playing') return;
-    if (isQuestionRoundComplete(room, nowMs)) {
+    const key = `review:${room.roomCode}:${room.currentQuestionIndex}`;
+    if (isQuestionRoundComplete(room, nowMs) && transitionLockRef.current !== key) {
+      transitionLockRef.current = key;
       satRoomService.enterQuestionReview(room.roomCode).then((next) => {
         if (next) setRoom(next);
       });

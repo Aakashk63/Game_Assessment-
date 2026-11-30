@@ -547,6 +547,7 @@ export const birdBattleRoomService = {
       correctText,
       isCorrect,
       pointsAwarded: newSub.pointsAwarded,
+      idempotencyKey: `bird_ans:${roomCode}:${questionId}:${playerId}`,
     });
 
     if (supabase) {
@@ -674,13 +675,13 @@ export const birdBattleRoomService = {
       BIRD_BATTLE_QUESTION_COUNT
     );
 
-    if (earlyOutcome.finished) {
-      for (const p of room.participants) {
+    if (earlyOutcome.finished && room.status !== 'finished') {
+      const batchScores = room.participants.map((p) => {
         const pSubs = room.submissions.filter((s) => s.playerId === p.playerId);
         const pCorrect = pSubs.filter((s) => s.isCorrect).length;
         const teamScore = p.teamId === 'BLUE' ? nextBlueScore : nextOrangeScore;
-        void apiService.recordGameScore({
-          gameId: 'bird_strike',
+        return {
+          gameId: 'bird_strike' as const,
           playerId: p.playerId,
           studentName: p.studentName,
           teamId: p.teamId,
@@ -688,8 +689,11 @@ export const birdBattleRoomService = {
           correctCount: pCorrect,
           totalQuestions: BIRD_BATTLE_QUESTION_COUNT,
           won: earlyOutcome.winnerTeam === p.teamId,
-        });
-      }
+          details: { roomCode },
+          idempotencyKey: `bird_score:${roomCode}:${p.playerId}`,
+        };
+      });
+      void apiService.recordGameScoresBatch(batchScores);
     }
 
     return persistBirdRoom({
@@ -712,6 +716,7 @@ export const birdBattleRoomService = {
   async advanceNextQuestionOrFinish(roomCode: string): Promise<BirdBattleRoom | null> {
     const room = await this.getRoom(roomCode);
     if (!room) return null;
+    if (room.status === 'finished') return room;
 
     // Never advance while any projectile physics shot is unresolved
     if (room.launches.some((l) => !l.resolved)) {
@@ -728,12 +733,12 @@ export const birdBattleRoomService = {
     );
 
     if (outcome.finished) {
-      for (const p of room.participants) {
+      const batchScores = room.participants.map((p) => {
         const pSubs = room.submissions.filter((s) => s.playerId === p.playerId);
         const pCorrect = pSubs.filter((s) => s.isCorrect).length;
         const teamScore = p.teamId === 'BLUE' ? room.blueScore : room.orangeScore;
-        void apiService.recordGameScore({
-          gameId: 'bird_strike',
+        return {
+          gameId: 'bird_strike' as const,
           playerId: p.playerId,
           studentName: p.studentName,
           teamId: p.teamId,
@@ -741,8 +746,11 @@ export const birdBattleRoomService = {
           correctCount: pCorrect,
           totalQuestions: BIRD_BATTLE_QUESTION_COUNT,
           won: outcome.winnerTeam === p.teamId,
-        });
-      }
+          details: { roomCode },
+          idempotencyKey: `bird_score:${roomCode}:${p.playerId}`,
+        };
+      });
+      void apiService.recordGameScoresBatch(batchScores);
       return persistBirdRoom({
         ...room,
         status: 'finished',

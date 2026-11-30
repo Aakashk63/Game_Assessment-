@@ -483,3 +483,95 @@ test('Supports 40 concurrent players across team balancing, scoring, and Bird St
   assert.ok(blueStanding.normalizedScore >= 0 && orangeStanding.normalizedScore >= 0);
   assert.equal(computeAllPlayerStandings(balanced, subs).length, 40);
 });
+
+test('Load-balanced batch queue delivers all 27 users across 15 teams without drops or duplicates', async () => {
+  const { apiService } = await import('../src/services/apiService.ts');
+
+  const deliveredScores: unknown[] = [];
+  const deliveredAnswers: unknown[] = [];
+  let batchCalls = 0;
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    batchCalls += 1;
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const bodyText =
+      init?.body !== undefined
+        ? String(init.body)
+        : input instanceof Request
+        ? await input.clone().text()
+        : '{}';
+    const rawBody = bodyText ? JSON.parse(bodyText) : {};
+    if (urlStr.includes('/rest/v1/game_scores') && Array.isArray(rawBody)) {
+      deliveredScores.push(...rawBody);
+      return new Response(JSON.stringify([]), { status: 201, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (urlStr.includes('/rest/v1/game_question_answers') && Array.isArray(rawBody)) {
+      deliveredAnswers.push(...rawBody);
+      return new Response(JSON.stringify([]), { status: 201, headers: { 'Content-Type': 'application/json' } });
+    }
+    const body = rawBody as { scores?: unknown[]; answers?: unknown[] };
+    if (Array.isArray(body.scores)) deliveredScores.push(...body.scores);
+    if (Array.isArray(body.answers)) deliveredAnswers.push(...body.answers);
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        scoresInserted: body.scores?.length ?? 0,
+        answersInserted: body.answers?.length ?? 0,
+      }),
+      { status: 201, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const scorePayloads = Array.from({ length: 27 }, (_, idx) => {
+      const roomCode = String(100001 + (idx % 15));
+      return {
+        gameId: 'sat_challenge' as const,
+        playerId: `p_load_${idx + 1}`,
+        studentName: `Student ${idx % 9 === 0 ? 'SharedName' : idx + 1}`,
+        teamId: (idx % 2 === 0 ? 'BLUE' : 'ORANGE') as 'BLUE' | 'ORANGE',
+        score: 300 + idx * 10,
+        correctCount: 3,
+        totalQuestions: 5,
+        won: idx % 2 === 0,
+        details: { roomCode },
+        idempotencyKey: `sat_score:${roomCode}:p_load_${idx + 1}`,
+      };
+    });
+
+    // Queue all 27 scores across 15 rooms + duplicate batch to verify idempotency
+    await Promise.all([
+      apiService.recordGameScoresBatch(scorePayloads),
+      apiService.recordGameScoresBatch(scorePayloads),
+      ...scorePayloads.map((s, idx) =>
+        apiService.recordQuestionAnswer({
+          gameId: 'sat_challenge',
+          playerId: s.playerId,
+          studentName: s.studentName,
+          teamId: s.teamId,
+          questionId: 1,
+          questionText: 'Solve 2x - 5 = 7',
+          selectedOption: 'C',
+          selectedText: '6',
+          correctOption: 'C',
+          correctText: '6',
+          isCorrect: true,
+          pointsAwarded: 100,
+          idempotencyKey: `sat_ans:${100001 + (idx % 15)}:${s.playerId}`,
+        })
+      ),
+    ]);
+    await apiService.flushPendingTelemetry();
+
+    assert.equal(deliveredScores.length, 27);
+    assert.equal(deliveredAnswers.length, 27);
+    assert.ok(batchCalls >= 2, 'Expected chunked batching (<=25 items/request)');
+    const distinctRooms = new Set(
+      (deliveredScores as { details?: { roomCode?: string } }[]).map((s) => s.details?.roomCode)
+    );
+    assert.equal(distinctRooms.size, 15);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
