@@ -1,4 +1,4 @@
-import { Brain, Compass, Crosshair, Globe, Sparkles, Zap } from 'lucide-react';
+import { Compass, Crosshair, Sparkles } from 'lucide-react';
 
 interface DashboardProps {
   onSelectTugOfWar: () => void;
@@ -11,9 +11,9 @@ interface DashboardProps {
 
 export function Dashboard({
   onSelectTugOfWar,
-  onSelectOnlineTugOfWar,
-  onSelectMemoryArena,
-  onSelectColorBurst,
+  onSelectOnlineTugOfWar: _onSelectOnlineTugOfWar,
+  onSelectMemoryArena: _onSelectMemoryArena,
+  onSelectColorBurst: _onSelectColorBurst,
   onSelectSatChallenge,
   onSelectBirdStrike,
 }: DashboardProps) {
@@ -35,66 +35,31 @@ export function Dashboard({
         </p>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 md:gap-5 w-full max-w-[1620px] px-4">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5 md:gap-6 w-full max-w-[1140px] px-4">
         <button
           type="button"
           onClick={onSelectTugOfWar}
-          className={`${cardBase} bg-slate-900 text-white justify-end p-0`}
+          className={`${cardBase} bg-[#0e2244] text-white justify-between p-0`}
         >
-          <img
-            src="/tug-of-war-cover.jpg"
-            alt="Tug of War Team Challenge Cover"
-            className="absolute inset-0 w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-500"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/25 to-transparent" />
-          <div className="absolute top-4 left-4 bg-white/20 backdrop-blur-md px-3 py-1 rounded-full border border-white/20 z-10">
-            <span className="text-[9px] font-black text-white uppercase tracking-widest">Multiplayer</span>
+          <div className="relative w-full h-[185px] sm:h-[205px] bg-[#0e2244] overflow-hidden shrink-0">
+            <img
+              src="/tug-of-war-cover.jpg"
+              alt="Tug of War Team Challenge Cover"
+              className="w-full h-full object-contain object-center group-hover:scale-105 transition-transform duration-500"
+            />
           </div>
-          <div className="relative z-10 w-full p-5 pt-8 text-center">
-            <h3 className="text-lg md:text-xl font-black tracking-tight uppercase drop-shadow">Tug of War</h3>
-            <p className="mt-1 text-white/90 text-[10px] font-bold uppercase tracking-wide drop-shadow">
+          <div className="w-full px-5 py-4 bg-gradient-to-b from-slate-900/95 to-slate-950 text-center flex-1 flex flex-col items-center justify-center">
+            <h3 className="text-lg md:text-xl font-black tracking-tight uppercase">Tug of War</h3>
+            <p className="mt-1 text-white/85 text-[10px] font-bold uppercase tracking-wide">
               Academic Battle
             </p>
           </div>
         </button>
 
-        <button type="button" onClick={onSelectOnlineTugOfWar} className={`${cardBase} bg-sky-600 text-white`}>
-          <div className="absolute top-4 left-4 bg-white/20 backdrop-blur-md px-3 py-1 rounded-full border border-white/20">
-            <span className="text-[9px] font-black text-white uppercase tracking-widest">Online</span>
-          </div>
-          <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center mb-4 border border-white/10 shadow-inner group-hover:scale-110 transition-transform">
-            <Globe size={32} />
-          </div>
-          <h3 className="text-lg md:text-xl font-black tracking-tight uppercase">Online Tug</h3>
-          <p className="mt-1.5 text-white/85 text-[10px] font-bold uppercase tracking-wide">Room Code Battle</p>
-        </button>
-
-        <button type="button" onClick={onSelectMemoryArena} className={`${cardBase} bg-purple-500 text-white`}>
-          <div className="absolute top-4 left-4 bg-white/20 backdrop-blur-md px-3 py-1 rounded-full border border-white/20">
-            <span className="text-[9px] font-black text-white uppercase tracking-widest">Solo Focus</span>
-          </div>
-          <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center mb-4 border border-white/10 shadow-inner group-hover:scale-110 transition-transform">
-            <Brain size={32} />
-          </div>
-          <h3 className="text-lg md:text-xl font-black tracking-tight uppercase">Memory Arena</h3>
-          <p className="mt-1.5 text-white/85 text-[10px] font-bold uppercase tracking-wide">Brain Training</p>
-        </button>
-
-        <button type="button" onClick={onSelectColorBurst} className={`${cardBase} bg-orange-500 text-white`}>
-          <div className="absolute top-4 left-4 bg-white/20 backdrop-blur-md px-3 py-1 rounded-full border border-white/20">
-            <span className="text-[9px] font-black text-white uppercase tracking-widest">Rapid Response</span>
-          </div>
-          <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center mb-4 border border-white/10 shadow-inner group-hover:scale-110 transition-transform">
-            <Zap size={32} />
-          </div>
-          <h3 className="text-lg md:text-xl font-black tracking-tight uppercase">Color Burst</h3>
-          <p className="mt-1.5 text-white/85 text-[10px] font-bold uppercase tracking-wide">Perception Test</p>
-        </button>
-
         <button
           type="button"
           onClick={onSelectSatChallenge}
-          className={`${cardBase} bg-gradient-to-br from-[#0f172a] via-blue-700 to-cyan-600 text-white sm:col-span-2 lg:col-span-1`}
+          className={`${cardBase} bg-gradient-to-br from-[#0f172a] via-blue-700 to-cyan-600 text-white`}
         >
           <div className="absolute top-4 left-4 bg-white/20 backdrop-blur-md px-3 py-1 rounded-full border border-white/20">
             <span className="text-[9px] font-black text-white uppercase tracking-widest">Multiplayer Race</span>
