@@ -22,7 +22,8 @@ import type {
   SatRoomSubmission,
   SatTeamId,
 } from '../types/game.ts';
-import { generateRoomCode, supabase } from './roomService.ts';
+import { generateRoomCode, sanitizeRoomCode, supabase } from './roomService.ts';
+import { apiService } from './apiService.ts';
 import { balanceTeams, chooseBalancedTeam } from '../engine/satMultiplayerEngine.ts';
 
 const BIRD_ROOM_PREFIX = 'edugames_bird_room_';
@@ -129,7 +130,29 @@ async function persistBirdRoom(room: BirdBattleRoom): Promise<BirdBattleRoom> {
         return synced;
       }
     } catch {
-      // Fallback to localStorage + BroadcastChannel when dedicated table isn't provisioned
+      // Fallback to API relay
+    }
+  }
+  if (typeof fetch !== 'undefined') {
+    try {
+      const res = await fetch('/api/rooms/bird', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          room_code: stamped.roomCode,
+          payload: stamped,
+          updated_at: new Date(stamped.updatedAt).toISOString(),
+        }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { row?: { payload?: BirdBattleRoom } };
+        if (json.row?.payload) {
+          saveLocalBirdRoom(json.row.payload);
+          return json.row.payload;
+        }
+      }
+    } catch {
+      // fall through to local
     }
   }
   return saveLocalBirdRoom(stamped);
@@ -186,21 +209,34 @@ export const birdBattleRoomService = {
   },
 
   async getRoom(roomCode: string): Promise<BirdBattleRoom | null> {
+    const clean = sanitizeRoomCode(roomCode);
+    if (!clean) return null;
     if (supabase) {
       try {
-        const { data } = await supabase
+        const { data, error } = await supabase
           .from('bird_battle_rooms')
           .select('payload')
-          .eq('room_code', roomCode)
+          .eq('room_code', clean)
           .maybeSingle();
-        if (data && (data as { payload?: BirdBattleRoom }).payload) {
+        if (!error && data && (data as { payload?: BirdBattleRoom }).payload) {
           return (data as { payload: BirdBattleRoom }).payload;
+        }
+      } catch {
+        // fallback to API relay
+      }
+    }
+    if (typeof fetch !== 'undefined') {
+      try {
+        const res = await fetch(`/api/rooms/bird/${clean}`);
+        if (res.ok) {
+          const json = (await res.json()) as { row?: { payload?: BirdBattleRoom } | null };
+          if (json.row?.payload) return json.row.payload;
         }
       } catch {
         // fallback to localStorage
       }
     }
-    return loadLocalBirdRoom(roomCode);
+    return loadLocalBirdRoom(clean);
   },
 
   async joinRoom(
@@ -209,7 +245,39 @@ export const birdBattleRoomService = {
     studentName: string,
     characterId: CharacterId = 'nova'
   ): Promise<BirdBattleRoom> {
-    const existing = await this.getRoom(roomCode.trim());
+    const clean = sanitizeRoomCode(roomCode);
+    if (clean.length !== 6) {
+      throw new Error('Please enter a valid 6-digit Bird Strike room code.');
+    }
+    const now = Date.now();
+    if (supabase) {
+      try {
+        const candidateParticipant: SatParticipant = {
+          playerId,
+          studentName,
+          characterId,
+          teamId: 'BLUE',
+          isHost: false,
+          isReady: false,
+          connected: true,
+          joinedAt: now,
+          lastSeenAt: now,
+        };
+        const { data, error } = await supabase.rpc('join_bird_battle_room', {
+          p_room_code: clean,
+          p_participant: candidateParticipant,
+        });
+        if (!error && data) {
+          const joinedRoom = data as BirdBattleRoom;
+          saveLocalBirdRoom(joinedRoom);
+          return joinedRoom;
+        }
+      } catch {
+        // fallback if RPC is not deployed yet
+      }
+    }
+
+    const existing = await this.getRoom(clean);
     if (!existing) {
       throw new Error('Battle room not found. Check the 6-digit room code.');
     }
@@ -217,7 +285,6 @@ export const birdBattleRoomService = {
       throw new Error('This Bird Strike room has been closed.');
     }
 
-    const now = Date.now();
     const alreadyIn = existing.participants.find((p) => p.playerId === playerId);
     let nextParticipants: SatParticipant[];
 
@@ -336,19 +403,19 @@ export const birdBattleRoomService = {
           correctOption = payload.correct_option;
           correctText = payload.correct_text;
         } else {
-          const local = evaluateAnswerLocally(questionId, selectedOption);
+          const local = evaluateAnswerLocally(questionId, selectedOption, 'bird_strike');
           isCorrect = local.isCorrect;
           correctOption = local.correctOption;
           correctText = local.correctText;
         }
       } catch {
-        const local = evaluateAnswerLocally(questionId, selectedOption);
+        const local = evaluateAnswerLocally(questionId, selectedOption, 'bird_strike');
         isCorrect = local.isCorrect;
         correctOption = local.correctOption;
         correctText = local.correctText;
       }
     } else {
-      const local = evaluateAnswerLocally(questionId, selectedOption);
+      const local = evaluateAnswerLocally(questionId, selectedOption, 'bird_strike');
       isCorrect = local.isCorrect;
       correctOption = local.correctOption;
       correctText = local.correctText;
@@ -397,6 +464,38 @@ export const birdBattleRoomService = {
 
     const nextSubmissions = collectLocalSubmissions(roomCode, [...latest.submissions, newSub]);
     const nextBirds = unlockedBird ? [...latest.birds, unlockedBird] : latest.birds;
+
+    void apiService.recordQuestionAnswer({
+      gameId: 'bird_strike',
+      playerId,
+      studentName: participant.studentName,
+      teamId: participant.teamId,
+      questionId,
+      questionText: activeQ.question,
+      selectedOption,
+      selectedText,
+      correctOption,
+      correctText,
+      isCorrect,
+      pointsAwarded: newSub.pointsAwarded,
+    });
+
+    if (supabase) {
+      try {
+        const { data, error } = await supabase.rpc('submit_bird_battle_answer', {
+          p_room_code: roomCode,
+          p_submission: newSub,
+          p_bird: unlockedBird,
+        });
+        if (!error && data) {
+          const synced = data as BirdBattleRoom;
+          saveLocalBirdRoom(synced);
+          return synced;
+        }
+      } catch {
+        // fallback if RPC is not provisioned
+      }
+    }
 
     return persistBirdRoom({
       ...latest,
@@ -506,6 +605,24 @@ export const birdBattleRoomService = {
       BIRD_BATTLE_QUESTION_COUNT
     );
 
+    if (earlyOutcome.finished) {
+      for (const p of room.participants) {
+        const pSubs = room.submissions.filter((s) => s.playerId === p.playerId);
+        const pCorrect = pSubs.filter((s) => s.isCorrect).length;
+        const teamScore = p.teamId === 'BLUE' ? nextBlueScore : nextOrangeScore;
+        void apiService.recordGameScore({
+          gameId: 'bird_strike',
+          playerId: p.playerId,
+          studentName: p.studentName,
+          teamId: p.teamId,
+          score: teamScore + pCorrect * 100,
+          correctCount: pCorrect,
+          totalQuestions: BIRD_BATTLE_QUESTION_COUNT,
+          won: earlyOutcome.winnerTeam === p.teamId,
+        });
+      }
+    }
+
     return persistBirdRoom({
       ...room,
       blocks: updatedBlocks,
@@ -542,6 +659,21 @@ export const birdBattleRoomService = {
     );
 
     if (outcome.finished) {
+      for (const p of room.participants) {
+        const pSubs = room.submissions.filter((s) => s.playerId === p.playerId);
+        const pCorrect = pSubs.filter((s) => s.isCorrect).length;
+        const teamScore = p.teamId === 'BLUE' ? room.blueScore : room.orangeScore;
+        void apiService.recordGameScore({
+          gameId: 'bird_strike',
+          playerId: p.playerId,
+          studentName: p.studentName,
+          teamId: p.teamId,
+          score: teamScore + pCorrect * 100,
+          correctCount: pCorrect,
+          totalQuestions: BIRD_BATTLE_QUESTION_COUNT,
+          won: outcome.winnerTeam === p.teamId,
+        });
+      }
       return persistBirdRoom({
         ...room,
         status: 'finished',

@@ -2,11 +2,21 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { buildQuestionDeck } from '../engine/tugEngine.ts';
 import type { AttemptRecord, MultiplayerRoom, TugSettings } from '../types/game.ts';
 
-const supabaseUrl = import.meta.env?.VITE_SUPABASE_URL as string | undefined;
-const supabaseAnonKey = import.meta.env?.VITE_SUPABASE_ANON_KEY as string | undefined;
+const DEFAULT_SUPABASE_URL = 'https://iridkxcusdcwqgtytspg.supabase.co';
+const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_E8QXnrStdwmwIAFtt_c2RQ_We3OAfRx';
+
+const envUrl = (import.meta.env?.VITE_SUPABASE_URL as string | undefined)?.trim();
+const envKey = (import.meta.env?.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim();
+
+const supabaseUrl = envUrl && !envUrl.includes('your-project') ? envUrl : DEFAULT_SUPABASE_URL;
+const supabaseAnonKey = envKey && !envKey.includes('your-anon-key') ? envKey : DEFAULT_SUPABASE_PUBLISHABLE_KEY;
 
 export const supabase: SupabaseClient | null =
   supabaseUrl && supabaseAnonKey ? createClient(supabaseUrl, supabaseAnonKey) : null;
+
+export function sanitizeRoomCode(raw: string): string {
+  return raw.replace(/\D/g, '').trim().slice(0, 6);
+}
 
 const ROOM_STORAGE_PREFIX = 'edugames_room_';
 const CHANNEL_NAME = 'edugames_multiplayer_sync';
@@ -71,8 +81,23 @@ export const roomService = {
         .insert(room)
         .select()
         .single();
-      if (error) throw new Error(error.message);
-      return data as MultiplayerRoom;
+      if (!error && data) return data as MultiplayerRoom;
+    }
+
+    if (typeof fetch !== 'undefined') {
+      try {
+        const res = await fetch('/api/rooms/tug', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(room),
+        });
+        if (res.ok) {
+          const json = (await res.json()) as { room?: MultiplayerRoom };
+          if (json.room) return json.room;
+        }
+      } catch {
+        // fallback to local
+      }
     }
 
     saveLocalRoom(room);
@@ -80,20 +105,33 @@ export const roomService = {
   },
 
   async getRoom(roomCode: string): Promise<MultiplayerRoom | null> {
+    const clean = sanitizeRoomCode(roomCode);
+    if (!clean) return null;
     if (supabase) {
       const { data, error } = await supabase
         .from('multiplayer_rooms')
         .select('*')
-        .eq('room_code', roomCode)
+        .eq('room_code', clean)
         .maybeSingle();
-      if (error) throw new Error(error.message);
-      return (data as MultiplayerRoom | null) ?? null;
+      if (!error && data) return data as MultiplayerRoom;
     }
-    return loadLocalRoom(roomCode);
+    if (typeof fetch !== 'undefined') {
+      try {
+        const res = await fetch(`/api/rooms/tug/${clean}`);
+        if (res.ok) {
+          const json = (await res.json()) as { room?: MultiplayerRoom | null };
+          if (json.room) return json.room;
+        }
+      } catch {
+        // fallback to local
+      }
+    }
+    return loadLocalRoom(clean);
   },
 
   async joinRoom(roomCode: string, guestId: string, guestName: string): Promise<MultiplayerRoom> {
-    const existing = await this.getRoom(roomCode);
+    const clean = sanitizeRoomCode(roomCode);
+    const existing = await this.getRoom(clean);
     if (!existing) throw new Error('Room not found. Check the 6-digit code.');
     if (existing.status === 'abandoned') throw new Error('This room has been closed.');
     if (existing.guest_player_id && existing.guest_player_id !== guestId && existing.host_player_id !== guestId) {
@@ -125,7 +163,8 @@ export const roomService = {
   },
 
   async updateRoom(roomCode: string, patch: Partial<MultiplayerRoom>): Promise<MultiplayerRoom | null> {
-    const current = await this.getRoom(roomCode);
+    const clean = sanitizeRoomCode(roomCode);
+    const current = await this.getRoom(clean);
     if (!current) return null;
     const next: MultiplayerRoom = {
       ...current,
@@ -137,11 +176,26 @@ export const roomService = {
       const { data, error } = await supabase
         .from('multiplayer_rooms')
         .update(next)
-        .eq('room_code', roomCode)
+        .eq('room_code', clean)
         .select()
         .single();
-      if (error) throw new Error(error.message);
-      return data as MultiplayerRoom;
+      if (!error && data) return data as MultiplayerRoom;
+    }
+
+    if (typeof fetch !== 'undefined') {
+      try {
+        const res = await fetch('/api/rooms/tug', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(next),
+        });
+        if (res.ok) {
+          const json = (await res.json()) as { room?: MultiplayerRoom };
+          if (json.room) return json.room;
+        }
+      } catch {
+        // fallback to local
+      }
     }
 
     saveLocalRoom(next);

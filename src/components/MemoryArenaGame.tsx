@@ -9,6 +9,7 @@ import {
   updateTopTenLeaderboard,
 } from '../engine/memoryEngine';
 import { audioService } from '../services/audioService';
+import { apiService } from '../services/apiService';
 import { LeaderboardEntry, MemoryTile } from '../types/game';
 
 interface MemoryArenaGameProps {
@@ -89,6 +90,13 @@ export function MemoryArenaGame({ registeredName, onBack }: MemoryArenaGameProps
     });
     setLeaderboard(updated);
     localStorage.setItem('memory_arena_leaderboard', JSON.stringify(updated));
+    void apiService.recordGameScore({
+      gameId: 'memory_arena',
+      playerId: playerName.trim() || 'Anonymous',
+      studentName: playerName.trim() || 'Anonymous',
+      score: finalScore,
+      details: { level: reachedLevel },
+    });
     setPhase(3);
   };
 

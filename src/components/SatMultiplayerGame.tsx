@@ -14,7 +14,10 @@ import {
   Zap,
 } from 'lucide-react';
 import { CHARACTERS } from '../data/characters';
-import { SAT_QUESTIONS } from '../data/satQuestions';
+import {
+  getActiveSatQuestions,
+  refreshQuestionBankFromServer,
+} from '../services/questionBankService';
 import {
   computeTeamStanding,
   isQuestionRoundComplete,
@@ -57,20 +60,28 @@ export function SatMultiplayerGame({
   const [submitting, setSubmitting] = useState(false);
   const [nowMs, setNowMs] = useState(Date.now());
 
+  const [satQuestions, setSatQuestions] = useState(() => getActiveSatQuestions('sat_challenge'));
   const isHost = room.hostPlayerId === session.playerId;
   const me = room.participants.find((p) => p.playerId === session.playerId);
   const myTeam: SatTeamId = me?.teamId ?? 'BLUE';
-  const currentQuestion = SAT_QUESTIONS[room.currentQuestionIndex] ?? SAT_QUESTIONS[0];
+  const currentQuestion = satQuestions[room.currentQuestionIndex] ?? satQuestions[0];
+
+  useEffect(() => {
+    refreshQuestionBankFromServer('sat_challenge').then((qs) => {
+      setSatQuestions(qs);
+    });
+  }, []);
 
   // Subscribe & fallback poll for reliable multi-tab / Supabase sync
   useEffect(() => {
     const unsub = satRoomService.subscribeRoom(room.roomCode, (updated) => {
       setRoom(updated);
     });
+    const pollDelay = 1400 + Math.floor(Math.random() * 500);
     const poll = window.setInterval(async () => {
       const fresh = await satRoomService.getRoom(room.roomCode);
       if (fresh) setRoom(fresh);
-    }, 900);
+    }, pollDelay);
     return () => {
       unsub();
       window.clearInterval(poll);

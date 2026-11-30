@@ -50,10 +50,94 @@ const SatMultiplayerGame = lazy(() =>
 const BirdStrikeGame = lazy(() =>
   import('./components/BirdStrikeGame').then((m) => ({ default: m.BirdStrikeGame }))
 );
+const AdminPanel = lazy(() =>
+  import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel }))
+);
+
+const GAME_ROUTE_MAP: Record<string, GameId> = {
+  '/tug-of-war': 'tug_of_war',
+  '/online-tug': 'online_tug',
+  '/memory-arena': 'memory_arena',
+  '/color-burst': 'color_burst',
+  '/sat-challenge': 'sat_challenge',
+  '/bird-strike': 'bird_strike',
+};
+
+const GAME_TO_PATH: Record<GameId, string> = {
+  tug_of_war: '/tug-of-war',
+  online_tug: '/online-tug',
+  memory_arena: '/memory-arena',
+  color_burst: '/color-burst',
+  sat_challenge: '/sat-challenge',
+  bird_strike: '/bird-strike',
+};
+
+function getPathForScreen(screen: Screen, gameId: GameId | null): string {
+  switch (screen) {
+    case Screen.LICENSE_ENTRY:
+      return '/';
+    case Screen.ADMIN_PANEL:
+      return '/admin';
+    case Screen.DASHBOARD:
+      return '/homepage';
+    case Screen.TUG_CURRICULUM:
+    case Screen.TUG_GRADE:
+    case Screen.TUG_SUBJECTS:
+    case Screen.GAME_TUG:
+      return '/tug-of-war';
+    case Screen.ONLINE_TUG:
+      return '/online-tug';
+    case Screen.MEMORY_ARENA:
+      return '/memory-arena';
+    case Screen.COLOR_BURST:
+      return '/color-burst';
+    case Screen.CHARACTER_SELECT:
+    case Screen.SAT_MULTIPLAYER_LOBBY:
+    case Screen.SAT_MULTIPLAYER_GAME:
+      return '/sat-challenge';
+    case Screen.BIRD_STRIKE_LOBBY:
+    case Screen.BIRD_STRIKE_GAME:
+      return '/bird-strike';
+    case Screen.PLAYER_REGISTRATION:
+    case Screen.GAME_INSTRUCTIONS:
+      return gameId ? GAME_TO_PATH[gameId] : '/homepage';
+    default:
+      return '/homepage';
+  }
+}
+
+function normalizePath(): string {
+  if (typeof window === 'undefined') return '/';
+  const raw = window.location.pathname.toLowerCase().replace(/\/+$/, '');
+  return raw || '/';
+}
 
 function resolveInitialScreen(hasLicense: boolean, session: PlayerSession | null): Screen {
+  const path = normalizePath();
+  if (path === '/admin') return Screen.ADMIN_PANEL;
+  if (path === '/homepage' || path === '/dashboard') {
+    if (!hasLicense && typeof window !== 'undefined') {
+      localStorage.setItem('edugames_active_key', 'DEMO2026');
+    }
+    return Screen.DASHBOARD;
+  }
+  const routeGame = GAME_ROUTE_MAP[path];
+  if (routeGame) {
+    if (!hasLicense && typeof window !== 'undefined') {
+      localStorage.setItem('edugames_active_key', 'DEMO2026');
+    }
+    if (session && session.status === 'active' && session.selectedGame === routeGame) {
+      return resolveScreenForActiveSession(session);
+    }
+    return Screen.PLAYER_REGISTRATION;
+  }
+
   if (!hasLicense) return Screen.LICENSE_ENTRY;
   if (!session || session.status !== 'active') return Screen.DASHBOARD;
+  return resolveScreenForActiveSession(session);
+}
+
+function resolveScreenForActiveSession(session: PlayerSession): Screen {
   switch (session.selectedGame) {
     case 'sat_challenge':
       if (!session.characterId) return Screen.CHARACTER_SELECT;
@@ -75,7 +159,10 @@ function resolveInitialScreen(hasLicense: boolean, session: PlayerSession | null
 
 export function App() {
   const [activeSession, setActiveSession] = useState<PlayerSession | null>(() => getActiveSession());
-  const [pendingGame, setPendingGame] = useState<GameId | null>(() => getActiveSession()?.selectedGame ?? null);
+  const [pendingGame, setPendingGame] = useState<GameId | null>(() => {
+    const routeGame = GAME_ROUTE_MAP[normalizePath()];
+    return routeGame ?? getActiveSession()?.selectedGame ?? null;
+  });
   const [activeSatRoom, setActiveSatRoom] = useState<SatBattleRoom | null>(null);
   const [activeBirdRoom, setActiveBirdRoom] = useState<BirdBattleRoom | null>(null);
   const [screen, setScreen] = useState<Screen>(() => {
@@ -83,7 +170,7 @@ export function App() {
     return resolveInitialScreen(Boolean(savedKey), getActiveSession());
   });
   const [schoolName, setSchoolName] = useState(() =>
-    localStorage.getItem('edugames_active_key') ? 'EduGames Demo School' : ''
+    localStorage.getItem('edugames_active_key') ? 'EduGames Arena' : ''
   );
   const [tugSettings, setTugSettings] = useState<TugSettings>(() => ({
     ...DEFAULT_TUG_SETTINGS,
@@ -95,8 +182,30 @@ export function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
+  // Keep browser URL synced with current route (/admin, /homepage, /bird-strike, etc.)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const targetPath = getPathForScreen(screen, pendingGame ?? activeSession?.selectedGame ?? null);
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({ screen }, '', targetPath);
+    }
+  }, [screen, pendingGame, activeSession]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const savedKey = localStorage.getItem('edugames_active_key');
+      const sess = getActiveSession();
+      const routeGame = GAME_ROUTE_MAP[normalizePath()];
+      if (routeGame) setPendingGame(routeGame);
+      setScreen(resolveInitialScreen(Boolean(savedKey), sess));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   // Recover active Skybound multiplayer room across browser refresh
   useEffect(() => {
+    if (screen === Screen.ADMIN_PANEL || screen === Screen.DASHBOARD) return;
     if (
       activeSession?.selectedGame === 'sat_challenge' &&
       activeSession.roomId &&
@@ -501,6 +610,18 @@ export function App() {
             registeredName={activeSession?.studentName || 'Player'}
             onBack={returnToDashboard}
           />
+        )}
+
+        {screen === Screen.ADMIN_PANEL && (
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center bg-slate-950 text-sm font-black uppercase tracking-widest text-indigo-400">
+                Loading Admin Console...
+              </div>
+            }
+          >
+            <AdminPanel onBackToDashboard={returnToDashboard} />
+          </Suspense>
         )}
       </main>
     </div>

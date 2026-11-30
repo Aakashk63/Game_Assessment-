@@ -1,5 +1,6 @@
-import { SAT_QUESTIONS } from '../data/satQuestions.ts';
 import { evaluateAnswerLocally } from '../engine/satEvaluator.ts';
+import { apiService } from './apiService.ts';
+import { getActiveSatQuestions } from './questionBankService.ts';
 import {
   balanceTeams,
   chooseBalancedTeam,
@@ -16,7 +17,7 @@ import type {
   SatRoomSubmission,
   SatTeamId,
 } from '../types/game.ts';
-import { generateRoomCode, supabase } from './roomService.ts';
+import { generateRoomCode, sanitizeRoomCode, supabase } from './roomService.ts';
 
 const SAT_ROOM_PREFIX = 'edugames_sat_room_';
 const SAT_SUB_PREFIX = 'edugames_sat_sub_';
@@ -129,13 +130,38 @@ function fromDbRow(row: Record<string, unknown>): SatBattleRoom {
 async function persistSatRoom(room: SatBattleRoom): Promise<SatBattleRoom> {
   const stamped: SatBattleRoom = { ...room, updatedAt: Date.now() };
   if (supabase) {
-    const { data, error } = await supabase
-      .from('sat_battle_rooms')
-      .upsert(toDbRow(stamped), { onConflict: 'room_code' })
-      .select()
-      .single();
-    if (!error && data) {
-      return fromDbRow(data as Record<string, unknown>);
+    try {
+      const { data, error } = await supabase
+        .from('sat_battle_rooms')
+        .upsert(toDbRow(stamped), { onConflict: 'room_code' })
+        .select()
+        .single();
+      if (!error && data) {
+        const synced = fromDbRow(data as Record<string, unknown>);
+        saveLocalSatRoom(synced);
+        return synced;
+      }
+    } catch {
+      // fall through to API relay
+    }
+  }
+  if (typeof fetch !== 'undefined') {
+    try {
+      const res = await fetch('/api/rooms/sat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(toDbRow(stamped)),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { row?: Record<string, unknown> };
+        if (json.row) {
+          const synced = fromDbRow(json.row);
+          saveLocalSatRoom(synced);
+          return synced;
+        }
+      }
+    } catch {
+      // fall through to localStorage
     }
   }
   saveLocalSatRoom(stamped);
@@ -186,15 +212,32 @@ export const satRoomService = {
   },
 
   async getRoom(roomCode: string): Promise<SatBattleRoom | null> {
+    const clean = sanitizeRoomCode(roomCode);
+    if (!clean) return null;
     if (supabase) {
-      const { data } = await supabase
-        .from('sat_battle_rooms')
-        .select('*')
-        .eq('room_code', roomCode)
-        .maybeSingle();
-      if (data) return fromDbRow(data as Record<string, unknown>);
+      try {
+        const { data, error } = await supabase
+          .from('sat_battle_rooms')
+          .select('*')
+          .eq('room_code', clean)
+          .maybeSingle();
+        if (!error && data) return fromDbRow(data as Record<string, unknown>);
+      } catch {
+        // fall through to API relay
+      }
     }
-    return loadLocalSatRoom(roomCode);
+    if (typeof fetch !== 'undefined') {
+      try {
+        const res = await fetch(`/api/rooms/sat/${clean}`);
+        if (res.ok) {
+          const json = (await res.json()) as { row?: Record<string, unknown> | null };
+          if (json.row) return fromDbRow(json.row);
+        }
+      } catch {
+        // fall through to local
+      }
+    }
+    return loadLocalSatRoom(clean);
   },
 
   async joinRoom(
@@ -203,7 +246,30 @@ export const satRoomService = {
     studentName: string,
     characterId: CharacterId
   ): Promise<SatBattleRoom> {
-    const existing = await this.getRoom(roomCode.trim());
+    const clean = sanitizeRoomCode(roomCode);
+    if (clean.length !== 6) {
+      throw new Error('Please enter a valid 6-digit battle room code.');
+    }
+    const now = Date.now();
+    if (supabase) {
+      try {
+        const { data, error } = await supabase.rpc('join_sat_battle_room', {
+          p_room_code: clean,
+          p_player_id: playerId,
+          p_student_name: studentName,
+          p_character_id: characterId,
+        });
+        if (!error && data) {
+          const joined = fromDbRow(data as Record<string, unknown>);
+          saveLocalSatRoom(joined);
+          return joined;
+        }
+      } catch {
+        // fallback if RPC is not deployed yet
+      }
+    }
+
+    const existing = await this.getRoom(clean);
     if (!existing) {
       throw new Error('Battle room not found. Check the 6-digit room code.');
     }
@@ -211,7 +277,6 @@ export const satRoomService = {
       throw new Error('This battle room has been closed.');
     }
 
-    const now = Date.now();
     const alreadyIn = existing.participants.find((p) => p.playerId === playerId);
     let nextParticipants: SatParticipant[];
 
@@ -304,7 +369,8 @@ export const satRoomService = {
     );
     if (duplicate) return room;
 
-    const q = SAT_QUESTIONS.find((item) => item.id === questionId);
+    const activeQuestions = getActiveSatQuestions('sat_challenge');
+    const q = activeQuestions.find((item) => item.id === questionId);
     if (!q) return room;
 
     const selectedText = q.options.find((o) => o.letter === selectedOption)?.text ?? '';
@@ -407,6 +473,21 @@ export const satRoomService = {
     const blue = computeTeamStanding('BLUE', latestLocal.participants, nextSubmissions);
     const orange = computeTeamStanding('ORANGE', latestLocal.participants, nextSubmissions);
 
+    void apiService.recordQuestionAnswer({
+      gameId: 'sat_challenge',
+      playerId,
+      studentName: participant.studentName,
+      teamId: participant.teamId,
+      questionId,
+      questionText: q.question,
+      selectedOption,
+      selectedText,
+      correctOption,
+      correctText,
+      isCorrect,
+      pointsAwarded: newSub.pointsAwarded,
+    });
+
     return persistSatRoom({
       ...latestLocal,
       submissions: nextSubmissions,
@@ -427,7 +508,8 @@ export const satRoomService = {
     const room = await this.getRoom(roomCode);
     if (!room) return null;
 
-    if (room.currentQuestionIndex + 1 < SAT_QUESTIONS.length) {
+    const activeQuestions = getActiveSatQuestions('sat_challenge');
+    if (room.currentQuestionIndex + 1 < activeQuestions.length) {
       return persistSatRoom({
         ...room,
         status: 'playing',
@@ -439,6 +521,22 @@ export const satRoomService = {
     const blue = computeTeamStanding('BLUE', room.participants, room.submissions);
     const orange = computeTeamStanding('ORANGE', room.participants, room.submissions);
     const winnerTeam = determineWinningTeam(blue, orange);
+
+    for (const p of room.participants) {
+      const pSubs = room.submissions.filter((s) => s.playerId === p.playerId);
+      const pScore = pSubs.reduce((acc, s) => acc + s.pointsAwarded, 0);
+      const pCorrect = pSubs.filter((s) => s.isCorrect).length;
+      void apiService.recordGameScore({
+        gameId: 'sat_challenge',
+        playerId: p.playerId,
+        studentName: p.studentName,
+        teamId: p.teamId,
+        score: pScore,
+        correctCount: pCorrect,
+        totalQuestions: activeQuestions.length,
+        won: winnerTeam === p.teamId,
+      });
+    }
 
     return persistSatRoom({
       ...room,

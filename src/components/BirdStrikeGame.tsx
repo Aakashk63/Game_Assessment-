@@ -27,6 +27,7 @@ import {
 import { TEAM_CONFIG } from '../engine/satMultiplayerEngine';
 import { audioService } from '../services/audioService';
 import { birdBattleRoomService } from '../services/birdBattleRoomService';
+import { refreshQuestionBankFromServer } from '../services/questionBankService';
 import type {
   BirdBattleRoom,
   BuildingBlockSnapshot,
@@ -63,8 +64,14 @@ export function BirdStrikeGame({
   const [launchError, setLaunchError] = useState<string | null>(null);
   const attackDelayRef = useRef<number | null>(null);
 
-  const questions = useMemo(() => getBirdBattleQuestions(), []);
+  const [questions, setQuestions] = useState(() => getBirdBattleQuestions());
   const currentQuestion = questions[room.currentQuestionIndex] ?? questions[0];
+
+  useEffect(() => {
+    refreshQuestionBankFromServer('bird_strike').then(() => {
+      setQuestions(getBirdBattleQuestions());
+    });
+  }, []);
   const isHost = room.hostPlayerId === session.playerId;
   const me = room.participants.find((p) => p.playerId === session.playerId);
   const myTeam: SatTeamId = me?.teamId ?? 'BLUE';
@@ -74,10 +81,11 @@ export function BirdStrikeGame({
     const unsub = birdBattleRoomService.subscribeRoom(room.roomCode, (updated) => {
       setRoom(updated);
     });
+    const pollDelay = 1200 + Math.floor(Math.random() * 500);
     const poll = window.setInterval(async () => {
       const fresh = await birdBattleRoomService.getRoom(room.roomCode);
       if (fresh) setRoom(fresh);
-    }, 650);
+    }, pollDelay);
     return () => {
       unsub();
       window.clearInterval(poll);
@@ -537,12 +545,13 @@ export function BirdStrikeGame({
                   </p>
                 )}
 
-                {/* Player Submission & Attack Status List */}
+                {/* Player Submission & Attack Status List (scrollable for 35+ players) */}
                 <div className="space-y-1.5 pt-2">
                   <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">
-                    Squad Attack Status
+                    Squad Attack Status ({room.participants.length} Players)
                   </p>
-                  {room.participants.map((p) => {
+                  <div className="space-y-1.5 max-h-[210px] overflow-y-auto pr-1">
+                    {room.participants.map((p) => {
                     const pSub = currentSubs.find((s) => s.playerId === p.playerId);
                     const pBird = room.birds.find(
                       (b) => b.playerId === p.playerId && b.questionId === currentQuestion.id
@@ -574,6 +583,7 @@ export function BirdStrikeGame({
                       </div>
                     );
                   })}
+                  </div>
                 </div>
               </div>
 

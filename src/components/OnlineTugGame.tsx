@@ -7,6 +7,7 @@ import {
   validateAnswer,
 } from '../engine/tugEngine';
 import { audioService } from '../services/audioService';
+import { apiService } from '../services/apiService';
 import { getOrCreateOnlinePlayerId, roomService } from '../services/roomService';
 import { MultiplayerRoom, Team, TugSettings } from '../types/game';
 import { MatchReportModal } from './MatchReportModal';
@@ -115,7 +116,32 @@ export function OnlineTugGame({ registeredName, onBack }: OnlineTugGameProps) {
       room.settings.targetScore || 5
     );
 
-    if (updated) setRoom(updated);
+    if (updated) {
+      setRoom(updated);
+      void apiService.recordQuestionAnswer({
+        gameId: 'online_tug',
+        playerId,
+        studentName: playerName || 'Player',
+        questionId: currentQ.topicId || 1,
+        questionText: currentQ.prompt || '',
+        selectedOption: submitted,
+        selectedText: submitted,
+        correctOption: String(currentQ.answer),
+        isCorrect,
+        pointsAwarded: isCorrect ? 100 : 0,
+      });
+      if (updated.status === 'finished') {
+        const myScore = myTeam === Team.TEAM_A ? updated.score_a : updated.score_b;
+        void apiService.recordGameScore({
+          gameId: 'online_tug',
+          playerId,
+          studentName: playerName || 'Player',
+          score: myScore * 100,
+          correctCount: myScore,
+          won: updated.winner === myTeam,
+        });
+      }
+    }
     window.setTimeout(() => {
       setFeedback(null);
       setInput('');
@@ -221,9 +247,9 @@ export function OnlineTugGame({ registeredName, onBack }: OnlineTugGameProps) {
               </h3>
               <input
                 type="text"
-                maxLength={6}
+                inputMode="numeric"
                 value={joinCode}
-                onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, ''))}
+                onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                 placeholder="6-digit room code"
                 className="w-full px-4 py-2.5 rounded-xl bg-white border border-slate-200 text-center font-black tracking-[0.25em] text-lg"
               />

@@ -15,6 +15,7 @@ export const Screen = {
   SAT_MULTIPLAYER_GAME: 'SAT_MULTIPLAYER_GAME',
   BIRD_STRIKE_LOBBY: 'BIRD_STRIKE_LOBBY',
   BIRD_STRIKE_GAME: 'BIRD_STRIKE_GAME',
+  ADMIN_PANEL: 'ADMIN_PANEL',
 } as const;
 export type Screen = (typeof Screen)[keyof typeof Screen];
 

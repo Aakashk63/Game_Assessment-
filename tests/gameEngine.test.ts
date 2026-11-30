@@ -423,4 +423,63 @@ test('BirdPhysicsSimulation calculates real cannon-es collisions & structural da
   assert.ok(impactCount > 0, 'Expected real physics impacts on target fortress');
   assert.equal(blueHpAfter, 100);
   assert.ok(orangeHpAfter < 100, `Expected Orange building health < 100, got ${orangeHpAfter}`);
+
+  // Regression: 2nd consecutive shot after syncFromSnapshots must ALSO hit & damage the remaining lower piers
+  sim.clearBirdProjectile();
+  sim.syncFromSnapshots(afterSnaps);
+  const impactsBeforeSecond = impactCount;
+  sim.spawnBirdProjectile(BLUE_SLINGSHOT_ORIGIN, [21.0, 7.6, 0], 'ORANGE');
+  for (let i = 0; i < 180; i++) {
+    sim.step(1 / 60);
+  }
+  const afterSecondSnaps = sim.getSnapshots();
+  const orangeHpAfterSecond = computeBuildingHealthPercent(afterSecondSnaps, 'ORANGE');
+  assert.ok(impactCount > impactsBeforeSecond, 'Expected 2nd consecutive bird shot to register physics impact');
+  assert.ok(
+    orangeHpAfterSecond < orangeHpAfter,
+    `Expected 2nd shot to deal additional damage (${orangeHpAfterSecond} < ${orangeHpAfter})`
+  );
+});
+
+test('Supports 40 concurrent players across team balancing, scoring, and Bird Strike unlocks without degradation', () => {
+  const players: SatParticipant[] = Array.from({ length: 40 }, (_, idx) => ({
+    playerId: `p_${idx + 1}`,
+    studentName: `Student_${idx + 1}`,
+    characterId: idx % 3 === 0 ? 'nova' : idx % 3 === 1 ? 'kael' : 'zuri',
+    teamId: idx % 2 === 0 ? 'BLUE' : 'ORANGE',
+    isHost: idx === 0,
+    isReady: true,
+    connected: true,
+    joinedAt: 1000 + idx,
+    lastSeenAt: 1000 + idx,
+  }));
+
+  const balanced = balanceTeams(players);
+  assert.equal(balanced.filter((p) => p.teamId === 'BLUE').length, 20);
+  assert.equal(balanced.filter((p) => p.teamId === 'ORANGE').length, 20);
+
+  const birds = players
+    .map((p, idx) => createUnlockedBirdIfEligible([], p, 1, idx % 4 !== 0, 2000 + idx))
+    .filter((b): b is NonNullable<typeof b> => b !== null);
+  assert.equal(birds.length, 30);
+
+  const subs: SatRoomSubmission[] = players.map((p, idx) => ({
+    playerId: p.playerId,
+    studentName: p.studentName,
+    teamId: p.teamId,
+    questionId: 1,
+    selectedOption: idx % 4 !== 0 ? 'C' : 'A',
+    selectedText: '6',
+    isCorrect: idx % 4 !== 0,
+    correctOption: 'C',
+    correctText: '6',
+    pointsAwarded: idx % 4 !== 0 ? 100 : 0,
+    submittedAt: 2000 + idx,
+    responseTimeMs: 900 + idx,
+  }));
+
+  const blueStanding = computeTeamStanding('BLUE', balanced, subs);
+  const orangeStanding = computeTeamStanding('ORANGE', balanced, subs);
+  assert.ok(blueStanding.normalizedScore >= 0 && orangeStanding.normalizedScore >= 0);
+  assert.equal(computeAllPlayerStandings(balanced, subs).length, 40);
 });

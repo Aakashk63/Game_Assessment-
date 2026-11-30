@@ -227,7 +227,7 @@ export function BirdStrike3DArena({
 
     const width = Math.max(300, host.clientWidth || 800);
     const height = Math.max(240, host.clientHeight || 440);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -404,6 +404,7 @@ export function BirdStrike3DArena({
         let mesh = blockMeshMap.get(s.id);
         if (!mesh) {
           const isCore = s.id.endsWith('_core');
+          const isCrate = s.id.includes('Crate') || s.id.includes('crate');
           const geo = new RoundedBoxGeometry(
             s.halfExtents[0] * 2,
             s.halfExtents[1] * 2,
@@ -418,6 +419,12 @@ export function BirdStrike3DArena({
                 emissive: s.team === 'BLUE' ? 0x0284c7 : 0xd97706,
                 emissiveIntensity: 0.65,
                 roughness: 0.25,
+              })
+            : isCrate
+            ? new THREE.MeshStandardMaterial({
+                color: 0xd97706,
+                roughness: 0.72,
+                metalness: 0.08,
               })
             : new THREE.MeshStandardMaterial({
                 map: baseTex ?? undefined,
@@ -435,7 +442,7 @@ export function BirdStrike3DArena({
         mesh.position.set(s.pos[0], s.pos[1], s.pos[2]);
         mesh.quaternion.set(s.quat[0], s.quat[1], s.quat[2], s.quat[3]);
 
-        if (!s.id.endsWith('_core')) {
+        if (!s.id.endsWith('_core') && !s.id.includes('Crate') && !s.id.includes('crate')) {
           const ratio = s.hp / Math.max(1, s.maxHp);
           const mat = mesh.material as THREE.MeshStandardMaterial;
           const nextTex =
@@ -470,8 +477,10 @@ export function BirdStrike3DArena({
     const sparkGeo = new THREE.BoxGeometry(0.18, 0.18, 0.18);
 
     const spawnImpactSparks = (pt: [number, number, number], team: SatTeamId, count = 10) => {
+      if (bursts.length >= 45) return;
+      const capped = Math.min(count, 45 - bursts.length);
       const col = team === 'BLUE' ? 0x38bdf8 : 0xfb923c;
-      for (let i = 0; i < count; i++) {
+      for (let i = 0; i < capped; i++) {
         const mesh = new THREE.Mesh(
           sparkGeo,
           new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? col : 0xfef08a })

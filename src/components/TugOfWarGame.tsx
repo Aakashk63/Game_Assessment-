@@ -9,6 +9,7 @@ import {
   validateAnswer,
 } from '../engine/tugEngine';
 import { audioService } from '../services/audioService';
+import { apiService } from '../services/apiService';
 import { AttemptRecord, GamePhase, Question, Team, TeamState, TugSettings } from '../types/game';
 import { MatchReportModal } from './MatchReportModal';
 import { TugArenaVisual } from './TugArenaVisual';
@@ -131,8 +132,26 @@ export function TugOfWarGame({ settings, isPaused, onExit }: TugOfWarGameProps) 
       if (outcome.winner) {
         audioService.playVictory();
       }
+      void apiService.recordGameScore({
+        gameId: 'tug_of_war',
+        playerId: settings.teamAName,
+        studentName: settings.teamAName,
+        score: teamA.score * 100,
+        correctCount: teamA.score,
+        won: outcome.winner === Team.TEAM_A,
+      });
+      if (settings.opponent !== 'computer') {
+        void apiService.recordGameScore({
+          gameId: 'tug_of_war',
+          playerId: settings.teamBName,
+          studentName: settings.teamBName,
+          score: teamB.score * 100,
+          correctCount: teamB.score,
+          won: outcome.winner === Team.TEAM_B,
+        });
+      }
     }
-  }, [teamA.score, teamB.score, settings.targetScore, timeRemaining, phase]);
+  }, [teamA.score, teamB.score, settings.targetScore, settings.teamAName, settings.teamBName, settings.opponent, timeRemaining, phase]);
 
   const advanceTeamQuestion = useCallback(
     (team: Team) => {

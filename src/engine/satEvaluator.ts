@@ -1,4 +1,8 @@
 import { SAT_QUESTIONS } from '../data/satQuestions.ts';
+import {
+  getStoredCustomQuestionBank,
+  type QuestionBankGameId,
+} from '../services/questionBankService.ts';
 import type { SatOptionLetter } from '../types/game.ts';
 
 /**
@@ -20,13 +24,29 @@ const ANSWER_KEY: Record<number, { letter: SatOptionLetter; explanation: string 
 
 export function evaluateAnswerLocally(
   questionId: number,
-  selectedOption: SatOptionLetter
+  selectedOption: SatOptionLetter,
+  gameId: QuestionBankGameId = 'sat_challenge'
 ): {
   isCorrect: boolean;
   correctOption: SatOptionLetter;
   correctText: string;
   explanation: string;
 } {
+  const customBank = getStoredCustomQuestionBank(gameId);
+  if (customBank) {
+    const customQ = customBank.questions.find((q) => q.id === questionId);
+    const customKey = customBank.answerKey?.[questionId];
+    if (customQ && customKey) {
+      const correctOpt = customQ.options.find((o) => o.letter === customKey.letter);
+      return {
+        isCorrect: selectedOption === customKey.letter,
+        correctOption: customKey.letter,
+        correctText: correctOpt?.text ?? '',
+        explanation: customKey.explanation ?? '',
+      };
+    }
+  }
+
   const key = ANSWER_KEY[questionId];
   const question = SAT_QUESTIONS.find((q) => q.id === questionId);
   if (!key || !question) {

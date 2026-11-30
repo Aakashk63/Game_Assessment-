@@ -180,10 +180,10 @@ export function SatMultiplayerLobby({
                   <h3 className="text-lg font-black uppercase tracking-tight">Join Battle Room</h3>
                   <input
                     type="text"
-                    maxLength={6}
+                    inputMode="numeric"
                     value={joinCode}
                     onChange={(e) => {
-                      setJoinCode(e.target.value.replace(/\D/g, ''));
+                      setJoinCode(e.target.value.replace(/\D/g, '').slice(0, 6));
                       setError(null);
                     }}
                     placeholder="Enter 6-digit room code"

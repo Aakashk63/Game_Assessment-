@@ -1,4 +1,4 @@
-import { SAT_QUESTIONS } from '../data/satQuestions.ts';
+import { getActiveSatQuestions } from '../services/questionBankService.ts';
 import type {
   BirdAmmoToken,
   BirdBattleRoom,
@@ -19,7 +19,8 @@ export const BIRD_POINTS_PER_CORRECT = 100;
  * Preserves the exact first 5 verified questions from SAT_QUESTIONS in order.
  */
 export function getBirdBattleQuestions(): readonly SatQuestion[] {
-  return SAT_QUESTIONS.slice(0, BIRD_BATTLE_QUESTION_COUNT);
+  const active = getActiveSatQuestions('bird_strike');
+  return active.slice(0, BIRD_BATTLE_QUESTION_COUNT);
 }
 
 /**

@@ -7,6 +7,7 @@ import {
 } from '../engine/colorBurstEngine';
 import { updateTopTenLeaderboard } from '../engine/memoryEngine';
 import { audioService } from '../services/audioService';
+import { apiService } from '../services/apiService';
 import { LeaderboardEntry } from '../types/game';
 
 interface ColorBurstGameProps {
@@ -58,6 +59,13 @@ export function ColorBurstGame({ registeredName, onBack }: ColorBurstGameProps) 
     });
     setLeaderboard(updated);
     localStorage.setItem('color_burst_leaderboard', JSON.stringify(updated));
+    void apiService.recordGameScore({
+      gameId: 'color_burst',
+      playerId: playerName.trim() || 'Anonymous',
+      studentName: playerName.trim() || 'Anonymous',
+      score: finalScore,
+      details: { level: finalLevel },
+    });
     setPhase(2);
   }, [leaderboard, playerName, record]);
 

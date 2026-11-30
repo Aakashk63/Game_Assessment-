@@ -22,29 +22,35 @@ interface BlockBlueprint {
 }
 
 const FORTRESS_BLUEPRINT: BlockBlueprint[] = [
-  // Tier 1: Four heavy base pillars resting firmly on ground y=0 (top = 1.2)
-  { suffix: 'p1', tier: 1, dx: -1.45, y: 0.6, z: -0.65, hx: 0.34, hy: 0.6, hz: 0.42, mass: 7.5, maxHp: 110 },
-  { suffix: 'p2', tier: 1, dx: -1.45, y: 0.6, z: 0.65, hx: 0.34, hy: 0.6, hz: 0.42, mass: 7.5, maxHp: 110 },
-  { suffix: 'p3', tier: 1, dx: 1.45, y: 0.6, z: -0.65, hx: 0.34, hy: 0.6, hz: 0.42, mass: 7.5, maxHp: 110 },
-  { suffix: 'p4', tier: 1, dx: 1.45, y: 0.6, z: 0.65, hx: 0.34, hy: 0.6, hz: 0.42, mass: 7.5, maxHp: 110 },
-
-  // Front shield wall + center arch base
+  // Tier 1: Four heavy base pillars + front wall + 2 inner supply crates (y = 0 .. 1.2)
+  { suffix: 'p1', tier: 1, dx: -1.5, y: 0.6, z: -0.68, hx: 0.36, hy: 0.6, hz: 0.42, mass: 8.0, maxHp: 115 },
+  { suffix: 'p2', tier: 1, dx: -1.5, y: 0.6, z: 0.68, hx: 0.36, hy: 0.6, hz: 0.42, mass: 8.0, maxHp: 115 },
+  { suffix: 'p3', tier: 1, dx: 1.5, y: 0.6, z: -0.68, hx: 0.36, hy: 0.6, hz: 0.42, mass: 8.0, maxHp: 115 },
+  { suffix: 'p4', tier: 1, dx: 1.5, y: 0.6, z: 0.68, hx: 0.36, hy: 0.6, hz: 0.42, mass: 8.0, maxHp: 115 },
   { suffix: 'wall', tier: 1, dx: 0.0, y: 0.55, z: 0.0, hx: 0.42, hy: 0.55, hz: 0.9, mass: 6.5, maxHp: 100 },
+  { suffix: 'crate1', tier: 1, dx: -0.78, y: 0.34, z: 0.0, hx: 0.3, hy: 0.34, hz: 0.34, mass: 3.2, maxHp: 60 },
+  { suffix: 'crate2', tier: 1, dx: 0.78, y: 0.34, z: 0.0, hx: 0.3, hy: 0.34, hz: 0.34, mass: 3.2, maxHp: 60 },
 
-  // Tier 2: Horizontal reinforced lintel beams (y = 1.2 .. 1.72)
-  { suffix: 'bL', tier: 2, dx: -1.45, y: 1.46, z: 0.0, hx: 0.38, hy: 0.26, hz: 1.15, mass: 5.5, maxHp: 95 },
-  { suffix: 'bR', tier: 2, dx: 1.45, y: 1.46, z: 0.0, hx: 0.38, hy: 0.26, hz: 1.15, mass: 5.5, maxHp: 95 },
-  { suffix: 'deck', tier: 2, dx: 0.0, y: 1.46, z: 0.0, hx: 1.04, hy: 0.26, hz: 1.1, mass: 6.0, maxHp: 100 },
+  // Tier 2: Horizontal reinforced lintel beams & central deck (y = 1.2 .. 1.72)
+  { suffix: 'bL', tier: 2, dx: -1.5, y: 1.46, z: 0.0, hx: 0.4, hy: 0.26, hz: 1.18, mass: 5.5, maxHp: 95 },
+  { suffix: 'bR', tier: 2, dx: 1.5, y: 1.46, z: 0.0, hx: 0.4, hy: 0.26, hz: 1.18, mass: 5.5, maxHp: 95 },
+  { suffix: 'deck', tier: 2, dx: 0.0, y: 1.46, z: 0.0, hx: 1.06, hy: 0.26, hz: 1.12, mass: 6.0, maxHp: 100 },
 
-  // Tier 3: Upper battlement towers (y = 1.72 .. 2.82)
-  { suffix: 't1', tier: 3, dx: -1.15, y: 2.27, z: -0.58, hx: 0.3, hy: 0.55, hz: 0.34, mass: 4.2, maxHp: 85 },
-  { suffix: 't2', tier: 3, dx: -1.15, y: 2.27, z: 0.58, hx: 0.3, hy: 0.55, hz: 0.34, mass: 4.2, maxHp: 85 },
-  { suffix: 't3', tier: 3, dx: 1.15, y: 2.27, z: -0.58, hx: 0.3, hy: 0.55, hz: 0.34, mass: 4.2, maxHp: 85 },
-  { suffix: 't4', tier: 3, dx: 1.15, y: 2.27, z: 0.58, hx: 0.3, hy: 0.55, hz: 0.34, mass: 4.2, maxHp: 85 },
+  // Tier 3: Upper battlement towers + mid crates (y = 1.72 .. 2.82)
+  { suffix: 't1', tier: 3, dx: -1.2, y: 2.27, z: -0.58, hx: 0.32, hy: 0.55, hz: 0.35, mass: 4.5, maxHp: 85 },
+  { suffix: 't2', tier: 3, dx: -1.2, y: 2.27, z: 0.58, hx: 0.32, hy: 0.55, hz: 0.35, mass: 4.5, maxHp: 85 },
+  { suffix: 't3', tier: 3, dx: 1.2, y: 2.27, z: -0.58, hx: 0.32, hy: 0.55, hz: 0.35, mass: 4.5, maxHp: 85 },
+  { suffix: 't4', tier: 3, dx: 1.2, y: 2.27, z: 0.58, hx: 0.32, hy: 0.55, hz: 0.35, mass: 4.5, maxHp: 85 },
+  { suffix: 'midCrateL', tier: 3, dx: -0.38, y: 2.04, z: 0.0, hx: 0.3, hy: 0.32, hz: 0.34, mass: 2.8, maxHp: 55 },
+  { suffix: 'midCrateR', tier: 3, dx: 0.38, y: 2.04, z: 0.0, hx: 0.3, hy: 0.32, hz: 0.34, mass: 2.8, maxHp: 55 },
 
-  // Tier 4: Crown bridge & fortress energy spire
-  { suffix: 'roof', tier: 4, dx: 0.0, y: 3.06, z: 0.0, hx: 1.55, hy: 0.24, hz: 0.98, mass: 4.8, maxHp: 90 },
-  { suffix: 'core', tier: 4, dx: 0.0, y: 3.7, z: 0.0, hx: 0.44, hy: 0.4, hz: 0.44, mass: 3.5, maxHp: 110 },
+  // Tier 4: Mid-crown bridge, high lookout columns, sky deck & towering core (y = 2.82 .. 5.45)
+  { suffix: 'roof', tier: 2, dx: 0.0, y: 3.06, z: 0.0, hx: 1.6, hy: 0.24, hz: 1.0, mass: 5.0, maxHp: 90 },
+  { suffix: 'h1', tier: 3, dx: -0.82, y: 3.74, z: 0.0, hx: 0.3, hy: 0.44, hz: 0.56, mass: 4.0, maxHp: 80 },
+  { suffix: 'h2', tier: 3, dx: 0.82, y: 3.74, z: 0.0, hx: 0.3, hy: 0.44, hz: 0.56, mass: 4.0, maxHp: 80 },
+  { suffix: 'highCrate', tier: 3, dx: 0.0, y: 3.6, z: 0.0, hx: 0.28, hy: 0.3, hz: 0.3, mass: 2.5, maxHp: 50 },
+  { suffix: 'skyRoof', tier: 4, dx: 0.0, y: 4.4, z: 0.0, hx: 1.28, hy: 0.22, hz: 0.78, mass: 4.2, maxHp: 85 },
+  { suffix: 'core', tier: 4, dx: 0.0, y: 5.04, z: 0.0, hx: 0.44, hy: 0.42, hz: 0.44, mass: 3.5, maxHp: 110 },
 ];
 
 export function createTeamFortressBlocks(team: SatTeamId): BuildingBlockSnapshot[] {
@@ -119,7 +125,8 @@ export class BirdPhysicsSimulation {
     this.world = new CANNON.World({
       gravity: new CANNON.Vec3(0, GRAVITY_Y, 0),
     });
-    this.world.broadphase = new CANNON.SAPBroadphase(this.world);
+    // NaiveBroadphase avoids stale SAPBroadphase AABB caches across multi-shot resets
+    this.world.broadphase = new CANNON.NaiveBroadphase();
     this.world.allowSleep = true;
 
     this.groundMaterial = new CANNON.Material('ground');
@@ -164,27 +171,38 @@ export class BirdPhysicsSimulation {
 
   public syncFromSnapshots(snapshots: BuildingBlockSnapshot[]) {
     for (const snap of snapshots) {
+      const bp = FORTRESS_BLUEPRINT.find((b) => `${snap.team}_${b.suffix}` === snap.id);
+      const baseMass = bp?.mass ?? 5;
       const existing = this.blockMap.get(snap.id);
       if (existing) {
         existing.snapshot = { ...snap };
         if (snap.destroyed) {
           existing.body.collisionResponse = false;
+          existing.body.collisionFilterMask = 0;
           existing.body.type = CANNON.Body.KINEMATIC;
           existing.body.position.set(snap.pos[0], -15, snap.pos[2]);
           existing.body.velocity.setZero();
           existing.body.angularVelocity.setZero();
+          existing.body.aabbNeedsUpdate = true;
+          existing.body.updateAABB();
         } else {
+          existing.body.type = CANNON.Body.DYNAMIC;
+          existing.body.mass = baseMass;
+          existing.body.updateMassProperties();
+          existing.body.collisionResponse = true;
+          existing.body.collisionFilterMask = -1;
           existing.body.position.set(snap.pos[0], snap.pos[1], snap.pos[2]);
           existing.body.quaternion.set(snap.quat[0], snap.quat[1], snap.quat[2], snap.quat[3]);
           existing.body.velocity.setZero();
           existing.body.angularVelocity.setZero();
-          existing.body.sleep();
+          existing.body.aabbNeedsUpdate = true;
+          existing.body.updateAABB();
+          existing.body.wakeUp();
         }
         continue;
       }
 
-      const bp = FORTRESS_BLUEPRINT.find((b) => `${snap.team}_${b.suffix}` === snap.id);
-      const mass = snap.destroyed ? 0 : bp?.mass ?? 5;
+      const mass = snap.destroyed ? 0 : baseMass;
       const body = new CANNON.Body({
         mass,
         material: this.blockMaterial,
@@ -267,18 +285,32 @@ export class BirdPhysicsSimulation {
     const birdBody = new CANNON.Body({
       mass: 6.5,
       material: this.birdMaterial,
-      shape: new CANNON.Sphere(0.62),
+      shape: new CANNON.Sphere(0.66),
       linearDamping: 0.02,
       angularDamping: 0.08,
+      collisionResponse: true,
     });
     birdBody.position.set(origin[0], origin[1], origin[2]);
     birdBody.velocity.set(velocity[0], velocity[1], velocity[2]);
+    birdBody.aabbNeedsUpdate = true;
+    birdBody.updateAABB();
     birdBody.addEventListener('collide', (evt: { contact: CANNON.ContactEquation }) => {
       const impact = Math.abs(evt.contact.getImpactVelocityAlongNormal());
       if (impact > 4.0) {
         this.activeBirdHasHit = true;
       }
     });
+
+    // Wake up all intact target blocks so subsequent shots always register crisp narrowphase contacts
+    for (const rt of this.blockMap.values()) {
+      if (!rt.snapshot.destroyed && rt.snapshot.team === targetTeam) {
+        rt.body.collisionResponse = true;
+        rt.body.collisionFilterMask = -1;
+        rt.body.aabbNeedsUpdate = true;
+        rt.body.updateAABB();
+        rt.body.wakeUp();
+      }
+    }
 
     this.world.addBody(birdBody);
     this.activeBirdBody = birdBody;
@@ -294,7 +326,8 @@ export class BirdPhysicsSimulation {
   }
 
   public step(dt: number) {
-    this.world.step(1 / 60, Math.min(dt, 0.05), 4);
+    // 120Hz substeps prevent high-velocity bird tunneling through thin pillars
+    this.world.step(1 / 120, Math.min(dt, 0.05), 8);
     this.applyStructuralCollapseEvaluation();
   }
 
