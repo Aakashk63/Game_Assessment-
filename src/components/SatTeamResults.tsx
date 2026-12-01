@@ -31,8 +31,18 @@ export function SatTeamResults({
   onPlayAgain,
   onReturnDashboard,
 }: SatTeamResultsProps) {
-  const blueStanding = computeTeamStanding('BLUE', room.participants, room.submissions);
-  const orangeStanding = computeTeamStanding('ORANGE', room.participants, room.submissions);
+  const computedBlue = computeTeamStanding('BLUE', room.participants, room.submissions);
+  const computedOrange = computeTeamStanding('ORANGE', room.participants, room.submissions);
+  const blueStanding = {
+    ...computedBlue,
+    normalizedScore: room.blueScore || computedBlue.normalizedScore,
+    energyPercent: room.blueEnergy || computedBlue.energyPercent,
+  };
+  const orangeStanding = {
+    ...computedOrange,
+    normalizedScore: room.orangeScore || computedOrange.normalizedScore,
+    energyPercent: room.orangeEnergy || computedOrange.energyPercent,
+  };
   const winner = room.winnerTeam ?? determineWinningTeam(blueStanding, orangeStanding);
   const playerStandings = computeAllPlayerStandings(room.participants, room.submissions);
   const mySubmissions = room.submissions.filter((s) => s.playerId === session.playerId);

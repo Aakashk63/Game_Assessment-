@@ -23,6 +23,7 @@ import {
   isQuestionRoundComplete,
   POINTS_PER_CORRECT_ANSWER,
   QUESTION_DURATION_SECONDS,
+  reconcileSatRoom,
   TEAM_CONFIG,
   TOTAL_SAT_QUESTIONS,
 } from '../engine/satMultiplayerEngine';
@@ -65,37 +66,32 @@ export function SatMultiplayerGame({
   const transitionLockRef = useRef<string | null>(null);
   const advancingRef = useRef(false);
 
-  const [satQuestions, setSatQuestions] = useState(() => getActiveSatQuestions('sat_challenge'));
+  const [satQuestions, setSatQuestions] = useState(() =>
+    getActiveSatQuestions('sat_challenge').slice(0, TOTAL_SAT_QUESTIONS)
+  );
+  const effectiveTotalQuestions = Math.max(1, Math.min(TOTAL_SAT_QUESTIONS, satQuestions.length));
+  const safeQuestionIndex = Math.max(0, Math.min(effectiveTotalQuestions - 1, room.currentQuestionIndex));
   const isHost = room.hostPlayerId === session.playerId;
   const me = room.participants.find((p) => p.playerId === session.playerId);
   const myTeam: SatTeamId = me?.teamId ?? 'BLUE';
-  const currentQuestion = satQuestions[room.currentQuestionIndex] ?? satQuestions[0];
+  const currentQuestion = satQuestions[safeQuestionIndex] ?? satQuestions[0];
 
   useEffect(() => {
     refreshQuestionBankFromServer('sat_challenge').then((qs) => {
-      setSatQuestions(qs);
+      setSatQuestions(qs.slice(0, TOTAL_SAT_QUESTIONS));
     });
   }, []);
 
-  // Subscribe & fallback poll for reliable multi-tab / Supabase sync
+  // Subscribe & fallback poll with monotonic reconciliation so stale packets never revert state
   useEffect(() => {
     const unsub = satRoomService.subscribeRoom(room.roomCode, (updated) => {
-      setRoom(updated);
+      setRoom((prev) => reconcileSatRoom(prev, updated));
     });
-    const pollDelay = 2500 + Math.floor(Math.random() * 600);
+    const pollDelay = 3000 + Math.floor(Math.random() * 800);
     const poll = window.setInterval(async () => {
       const fresh = await satRoomService.getRoom(room.roomCode);
       if (!fresh) return;
-      setRoom((prev) =>
-        prev.updatedAt === fresh.updatedAt &&
-        prev.status === fresh.status &&
-        prev.currentQuestionIndex === fresh.currentQuestionIndex &&
-        prev.submissions.length === fresh.submissions.length &&
-        prev.blueScore === fresh.blueScore &&
-        prev.orangeScore === fresh.orangeScore
-          ? prev
-          : fresh
-      );
+      setRoom((prev) => reconcileSatRoom(prev, fresh));
     }, pollDelay);
     return () => {
       unsub();
@@ -149,16 +145,16 @@ export function SatMultiplayerGame({
   // Host transitions playing -> question_review when all connected players submit or timer expires
   useEffect(() => {
     if (!isHost || room.status !== 'playing') return;
-    const key = `review:${room.roomCode}:${room.currentQuestionIndex}`;
-    if (isQuestionRoundComplete(room, nowMs) && transitionLockRef.current !== key) {
+    const key = `review:${room.roomCode}:${safeQuestionIndex}`;
+    if (isQuestionRoundComplete(room, nowMs, currentQuestion.id) && transitionLockRef.current !== key) {
       transitionLockRef.current = key;
       satRoomService
-        .enterQuestionReview(room.roomCode, room.currentQuestionIndex)
+        .enterQuestionReview(room.roomCode, safeQuestionIndex)
         .then((next) => {
-          if (next) setRoom(next);
+          if (next) setRoom((prev) => reconcileSatRoom(prev, next));
         });
     }
-  }, [isHost, room, nowMs]);
+  }, [isHost, room, safeQuestionIndex, currentQuestion.id, nowMs]);
 
   const mySubmission = useMemo(
     () =>
@@ -210,8 +206,18 @@ export function SatMultiplayerGame({
     }
   };
 
-  const blueStanding = computeTeamStanding('BLUE', room.participants, room.submissions);
-  const orangeStanding = computeTeamStanding('ORANGE', room.participants, room.submissions);
+  const computedBlue = computeTeamStanding('BLUE', room.participants, room.submissions);
+  const computedOrange = computeTeamStanding('ORANGE', room.participants, room.submissions);
+  const blueStanding = {
+    ...computedBlue,
+    normalizedScore: room.blueScore || computedBlue.normalizedScore,
+    energyPercent: room.blueEnergy || computedBlue.energyPercent,
+  };
+  const orangeStanding = {
+    ...computedOrange,
+    normalizedScore: room.orangeScore || computedOrange.normalizedScore,
+    energyPercent: room.orangeEnergy || computedOrange.energyPercent,
+  };
 
   if (room.status === 'finished') {
     return (
@@ -625,31 +631,43 @@ export function SatMultiplayerGame({
                       advancingRef.current = true;
                       setAdvancing(true);
                       setAdvanceError(null);
-                      const expectedIdx = room.currentQuestionIndex;
+                      const expectedIdx = safeQuestionIndex;
                       try {
                         const next = await satRoomService.advanceNextQuestionOrFinish(
                           room.roomCode,
                           expectedIdx
                         );
                         if (next) {
-                          setRoom(next);
+                          setRoom((prev) => reconcileSatRoom(prev, next));
+                        } else {
+                          const fresh = await satRoomService.getRoom(room.roomCode);
+                          if (fresh && (fresh.status !== 'question_review' || fresh.currentQuestionIndex !== expectedIdx)) {
+                            setRoom((prev) => reconcileSatRoom(prev, fresh));
+                          } else {
+                            advancingRef.current = false;
+                            setAdvancing(false);
+                            setAdvanceError('Could not load next question. Please try again.');
+                          }
+                        }
+                      } catch {
+                        const fresh = await satRoomService.getRoom(room.roomCode).catch(() => null);
+                        if (fresh && (fresh.status !== 'question_review' || fresh.currentQuestionIndex !== expectedIdx)) {
+                          setRoom((prev) => reconcileSatRoom(prev, fresh));
                         } else {
                           advancingRef.current = false;
                           setAdvancing(false);
-                          setAdvanceError('Could not load next question. Please try again.');
+                          setAdvanceError('Network delay advancing question. Click to retry.');
                         }
-                      } catch {
-                        advancingRef.current = false;
-                        setAdvancing(false);
-                        setAdvanceError('Network delay advancing question. Click to retry.');
                       }
                     }}
                     className="w-full py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-widest shadow-lg disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <span>
                       {advancing
-                        ? 'Loading Next Question...'
-                        : room.currentQuestionIndex + 1 < TOTAL_SAT_QUESTIONS
+                        ? safeQuestionIndex + 1 < effectiveTotalQuestions
+                          ? 'Loading Next Question...'
+                          : 'Finalizing Results...'
+                        : safeQuestionIndex + 1 < effectiveTotalQuestions
                         ? 'Launch Next Stage'
                         : 'View Championship Results'}
                     </span>

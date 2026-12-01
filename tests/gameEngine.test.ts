@@ -30,6 +30,7 @@ import {
   computeAllPlayerStandings,
   computeTeamStanding,
   determineWinningTeam,
+  reconcileSatRoom,
 } from '../src/engine/satMultiplayerEngine.ts';
 import {
   BIRD_BATTLE_QUESTION_COUNT,
@@ -576,6 +577,51 @@ test('Load-balanced batch queue delivers all 27 users across 15 teams without dr
   }
 });
 
+test('reconcileSatRoom enforces ACID monotonicity (no Q11, no finished rollback, no stale overwrite)', () => {
+  const baseRoom: SatBattleRoom = {
+    roomCode: '777888',
+    hostPlayerId: 'p1',
+    status: 'finished',
+    currentQuestionIndex: 9,
+    questionStartedAt: 1000,
+    questionDurationSeconds: 30,
+    countdownEndsAt: null,
+    participants: [],
+    submissions: [],
+    blueEnergy: 80,
+    orangeEnergy: 60,
+    blueScore: 800,
+    orangeScore: 600,
+    winnerTeam: 'BLUE',
+    startedAt: 500,
+    finishedAt: 2000,
+    updatedAt: 2000,
+  };
+
+  // Delayed out-of-order Q10 review event must NOT revert finished match
+  const staleReview: SatBattleRoom = {
+    ...baseRoom,
+    status: 'question_review',
+    winnerTeam: null,
+    finishedAt: null,
+    updatedAt: 1900,
+  };
+  const reconciled1 = reconcileSatRoom(baseRoom, staleReview);
+  assert.equal(reconciled1.status, 'finished');
+  assert.equal(reconciled1.winnerTeam, 'BLUE');
+
+  // Clamps any out-of-range Q11 (index 10) incoming value back to Q10 (index 9)
+  const q11Leak: SatBattleRoom = {
+    ...baseRoom,
+    status: 'playing',
+    currentQuestionIndex: 10,
+    updatedAt: 2500,
+  };
+  const activeBase: SatBattleRoom = { ...staleReview, currentQuestionIndex: 9 };
+  const clamped = reconcileSatRoom(activeBase, q11Leak);
+  assert.equal(clamped.currentQuestionIndex, 9);
+});
+
 test('Team scores stay independent and rapid/concurrent Next Question clicks advance by exactly +1', async () => {
   const { satRoomService } = await import('../src/services/satRoomService.ts');
   const { birdBattleRoomService } = await import('../src/services/birdBattleRoomService.ts');
@@ -712,4 +758,49 @@ test('Team scores stay independent and rapid/concurrent Next Question clicks adv
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('reconcileSatRoom enforces ACID monotonicity (no Q11, no finished rollback, no stale overwrite)', () => {
+  const baseRoom: SatBattleRoom = {
+    roomCode: '777888',
+    hostPlayerId: 'p1',
+    status: 'finished',
+    currentQuestionIndex: 9,
+    questionStartedAt: 1000,
+    questionDurationSeconds: 30,
+    countdownEndsAt: null,
+    participants: [],
+    submissions: [],
+    blueEnergy: 80,
+    orangeEnergy: 60,
+    blueScore: 800,
+    orangeScore: 600,
+    winnerTeam: 'BLUE',
+    startedAt: 500,
+    finishedAt: 2000,
+    updatedAt: 2000,
+  };
+
+  // Delayed out-of-order Q10 review event must NOT revert finished match
+  const staleReview: SatBattleRoom = {
+    ...baseRoom,
+    status: 'question_review',
+    winnerTeam: null,
+    finishedAt: null,
+    updatedAt: 1900,
+  };
+  const reconciled1 = reconcileSatRoom(baseRoom, staleReview);
+  assert.equal(reconciled1.status, 'finished');
+  assert.equal(reconciled1.winnerTeam, 'BLUE');
+
+  // Clamps any out-of-range Q11 (index 10) incoming value back to Q10 (index 9)
+  const q11Leak: SatBattleRoom = {
+    ...baseRoom,
+    status: 'playing',
+    currentQuestionIndex: 10,
+    updatedAt: 2500,
+  };
+  const activeBase: SatBattleRoom = { ...staleReview, currentQuestionIndex: 9 };
+  const clamped = reconcileSatRoom(activeBase, q11Leak);
+  assert.equal(clamped.currentQuestionIndex, 9);
 });

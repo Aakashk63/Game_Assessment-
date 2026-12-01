@@ -261,7 +261,11 @@ export function finishPlayerSession(
   };
   const tabStorage = getTabStorage();
   if (tabStorage) {
-    tabStorage.removeItem(ACTIVE_SESSION_KEY);
+    if (status === 'completed' && updated.roomId) {
+      tabStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(updated));
+    } else {
+      tabStorage.removeItem(ACTIVE_SESSION_KEY);
+    }
   }
   saveSessionHistory(updated);
   if (supabase) {

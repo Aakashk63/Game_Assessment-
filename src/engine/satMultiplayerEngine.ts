@@ -164,13 +164,80 @@ export function determineWinningTeam(
   return 'TIE';
 }
 
-export function isQuestionRoundComplete(room: SatBattleRoom, nowMs = Date.now()): boolean {
-  const q = SAT_QUESTIONS[room.currentQuestionIndex];
-  if (!q) return false;
+const STATUS_ORDER: Record<SatBattleRoom['status'], number> = {
+  lobby: 0,
+  instructions: 1,
+  countdown: 2,
+  playing: 3,
+  question_review: 4,
+  finished: 5,
+  abandoned: 6,
+};
+
+/**
+ * Monotonic state reconciliation across Supabase Realtime and fallback polls.
+ * Guarantees completed matches and higher question indices never roll back due to out-of-order events.
+ */
+export function reconcileSatRoom(current: SatBattleRoom, incoming: SatBattleRoom): SatBattleRoom {
+  const safeIncoming: SatBattleRoom = {
+    ...incoming,
+    currentQuestionIndex: Math.max(0, Math.min(TOTAL_SAT_QUESTIONS - 1, incoming.currentQuestionIndex)),
+  };
+
+  if (current.roomCode !== safeIncoming.roomCode) return safeIncoming;
+
+  // Durability: a committed finished match is immutable and never reverts to an active question
+  if (current.status === 'finished' && safeIncoming.status !== 'finished') {
+    return current;
+  }
+  if (safeIncoming.status === 'finished') {
+    return safeIncoming;
+  }
+
+  // Never allow question index to regress after match start
+  if (safeIncoming.currentQuestionIndex < current.currentQuestionIndex) {
+    return current;
+  }
+  if (safeIncoming.currentQuestionIndex > current.currentQuestionIndex) {
+    return safeIncoming;
+  }
+
+  // At the same question index, preserve monotonic phase order (e.g., playing -> question_review)
+  const curOrder = STATUS_ORDER[current.status] ?? 0;
+  const incOrder = STATUS_ORDER[safeIncoming.status] ?? 0;
+  if (
+    (current.status === 'playing' || current.status === 'question_review') &&
+    (safeIncoming.status === 'playing' || safeIncoming.status === 'question_review') &&
+    incOrder < curOrder
+  ) {
+    return current;
+  }
+
+  // At same index & phase, prefer the snapshot with more committed submissions or newer updatedAt
+  if (safeIncoming.submissions.length < current.submissions.length) {
+    return current;
+  }
+  if (
+    safeIncoming.submissions.length === current.submissions.length &&
+    safeIncoming.updatedAt < current.updatedAt
+  ) {
+    return current;
+  }
+
+  return safeIncoming;
+}
+
+export function isQuestionRoundComplete(
+  room: SatBattleRoom,
+  nowMs = Date.now(),
+  activeQuestionId?: number
+): boolean {
+  const qId = activeQuestionId ?? SAT_QUESTIONS[room.currentQuestionIndex]?.id;
+  if (qId === undefined) return false;
   const connectedIds = room.participants.filter((p) => p.connected).map((p) => p.playerId);
   if (connectedIds.length > 0) {
     const allSubmitted = connectedIds.every((pid) =>
-      room.submissions.some((s) => s.playerId === pid && s.questionId === q.id)
+      room.submissions.some((s) => s.playerId === pid && s.questionId === qId)
     );
     if (allSubmitted) return true;
   }

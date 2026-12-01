@@ -1,6 +1,9 @@
 import { evaluateAnswerLocally } from '../engine/satEvaluator.ts';
 import { apiService } from './apiService.ts';
-import { getActiveSatQuestions } from './questionBankService.ts';
+import {
+  getActiveSatQuestions,
+  getStoredCustomQuestionBank,
+} from './questionBankService.ts';
 import {
   balanceTeams,
   chooseBalancedTeam,
@@ -8,6 +11,7 @@ import {
   determineWinningTeam,
   POINTS_PER_CORRECT_ANSWER,
   QUESTION_DURATION_SECONDS,
+  TOTAL_SAT_QUESTIONS,
 } from '../engine/satMultiplayerEngine.ts';
 import type {
   CharacterId,
@@ -460,7 +464,7 @@ export const satRoomService = {
     let correctOption: SatOptionLetter = 'A';
     let correctText = '';
 
-    if (supabase) {
+    if (supabase && !getStoredCustomQuestionBank('sat_challenge')) {
       try {
         const { data, error } = await supabase.rpc('verify_sat_answer', {
           p_question_id: questionId,
@@ -644,14 +648,15 @@ export const satRoomService = {
     if (existingPromise) return existingPromise;
 
     const run = (async (): Promise<SatBattleRoom | null> => {
-      const activeQuestions = getActiveSatQuestions('sat_challenge');
+      const activeQuestions = getActiveSatQuestions('sat_challenge').slice(0, TOTAL_SAT_QUESTIONS);
+      const totalCount = Math.max(1, Math.min(TOTAL_SAT_QUESTIONS, activeQuestions.length));
 
       if (supabase && clean.length === 6 && expectedQuestionIndex !== undefined) {
         try {
           const { data, error } = await supabase.rpc('advance_sat_battle_question', {
             p_room_code: clean,
             p_expected_index: expectedQuestionIndex,
-            p_total_questions: activeQuestions.length,
+            p_total_questions: totalCount,
           });
           if (!error && data) {
             const synced = fromDbRow(data as Record<string, unknown>);
@@ -667,7 +672,7 @@ export const satRoomService = {
                   teamId: p.teamId,
                   score: pScore,
                   correctCount: pCorrect,
-                  totalQuestions: activeQuestions.length,
+                  totalQuestions: totalCount,
                   won: synced.winnerTeam === p.teamId,
                   details: { roomCode: clean },
                   idempotencyKey: `sat_score:${clean}:${p.playerId}`,
@@ -693,7 +698,7 @@ export const satRoomService = {
       const blue = computeTeamStanding('BLUE', room.participants, room.submissions);
       const orange = computeTeamStanding('ORANGE', room.participants, room.submissions);
 
-      if (room.currentQuestionIndex + 1 < activeQuestions.length) {
+      if (room.currentQuestionIndex + 1 < totalCount && room.currentQuestionIndex + 1 < TOTAL_SAT_QUESTIONS) {
         return persistSatRoom({
           ...room,
           status: 'playing',
@@ -719,7 +724,7 @@ export const satRoomService = {
           teamId: p.teamId,
           score: pScore,
           correctCount: pCorrect,
-          totalQuestions: activeQuestions.length,
+          totalQuestions: totalCount,
           won: winnerTeam === p.teamId,
           details: { roomCode: clean },
           idempotencyKey: `sat_score:${clean}:${p.playerId}`,

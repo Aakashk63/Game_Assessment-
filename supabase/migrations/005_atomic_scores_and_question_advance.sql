@@ -393,3 +393,4 @@ end;
 $$;
 
 grant execute on function public.record_online_tug_attempt(text, text, jsonb, jsonb, integer) to anon, authenticated;
+

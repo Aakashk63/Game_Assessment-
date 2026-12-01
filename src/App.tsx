@@ -126,7 +126,11 @@ function resolveInitialScreen(hasLicense: boolean, session: PlayerSession | null
     if (!hasLicense && typeof window !== 'undefined') {
       localStorage.setItem('edugames_active_key', 'DEMO2026');
     }
-    if (session && session.status === 'active' && session.selectedGame === routeGame) {
+    if (
+      session &&
+      (session.status === 'active' || (session.status === 'completed' && Boolean(session.roomId))) &&
+      session.selectedGame === routeGame
+    ) {
       return resolveScreenForActiveSession(session);
     }
     return Screen.PLAYER_REGISTRATION;
