@@ -139,12 +139,43 @@ export function parseQuestionsFromDocxBuffer(buffer) {
   const parsed = [];
   let current = null;
 
+  const normalizeTxt = (val) => String(val ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+
   const flushCurrent = () => {
     if (!current) return;
     if (current.question && current.options.length >= 2) {
-      // Ensure A..D letters exist cleanly
+      // Ensure A..D letters exist cleanly and preserve both letter + full answer text
       const idx = parsed.length;
-      const answerLetter = current.answerLetter || current.options[0].letter;
+      const slicedOptions = current.options.slice(0, 4);
+      let answerLetter = current.answerLetter;
+      let correctText = current.answerText || '';
+
+      if (!answerLetter && correctText) {
+        const matched = slicedOptions.find((o) => normalizeTxt(o.text) === normalizeTxt(correctText));
+        if (matched) {
+          answerLetter = matched.letter;
+          correctText = matched.text;
+        }
+      }
+
+      if (answerLetter) {
+        const matchedByLetter = slicedOptions.find((o) => o.letter === answerLetter);
+        if (matchedByLetter && !correctText) {
+          correctText = matchedByLetter.text;
+        } else if (correctText && (!matchedByLetter || normalizeTxt(matchedByLetter.text) !== normalizeTxt(correctText))) {
+          const matchedByText = slicedOptions.find((o) => normalizeTxt(o.text) === normalizeTxt(correctText));
+          if (matchedByText) {
+            answerLetter = matchedByText.letter;
+            correctText = matchedByText.text;
+          }
+        }
+      }
+
+      answerLetter = answerLetter || slicedOptions[0].letter;
+      if (!correctText) {
+        correctText = slicedOptions.find((o) => o.letter === answerLetter)?.text || '';
+      }
+
       parsed.push({
         id: idx + 1,
         levelCode: `LEVEL ${String(idx + 1).padStart(2, '0')}`,
@@ -155,10 +186,11 @@ export function parseQuestionsFromDocxBuffer(buffer) {
         mechanicDescription: 'Solve the uploaded question to power your team forward!',
         storyPrompt: `Uploaded Assessment Question ${idx + 1}`,
         question: current.question,
-        options: current.options.slice(0, 4),
+        options: slicedOptions,
         themeAccent: ACCENT_PALETTE[idx % ACCENT_PALETTE.length],
         points: current.points || 100,
         answerLetter,
+        correctText,
         explanation: current.explanation || `Correct option is ${answerLetter}.`,
       });
     }
@@ -166,7 +198,7 @@ export function parseQuestionsFromDocxBuffer(buffer) {
   };
 
   const optRe = /^\(?([A-Da-d])\)?[\).:\-]\s*(.+)$/;
-  const ansRe = /^(?:answer|ans|correct(?:\s+answer)?|key)\s*[:\-]\s*\(?([A-Da-d])\)?(?:\b.*)?$/i;
+  const ansRe = /^(?:answer|ans|correct(?:\s+answer)?|key)\s*[:\-]\s*(?:\(([A-Da-d])\)\s*(.*)|([A-Da-d])(?:\s*[\).:\-]\s*(.*)|\s*$)|(.+))$/i;
   const marksRe = /^(?:marks?|points?|pts|score)\s*[:\-]\s*(\d+)\b/i;
   const expRe = /^(?:explanation|reason|hint)\s*[:\-]\s*(.+)$/i;
   const topicRe = /^(?:topic|subject|category)\s*[:\-]\s*(.+)$/i;
@@ -185,7 +217,10 @@ export function parseQuestionsFromDocxBuffer(buffer) {
 
     const ansMatch = line.match(ansRe);
     if (ansMatch && current) {
-      current.answerLetter = ansMatch[1].toUpperCase();
+      const letter = (ansMatch[1] || ansMatch[3] || '').toUpperCase();
+      const text = String(ansMatch[2] || ansMatch[4] || ansMatch[5] || '').trim();
+      if (letter) current.answerLetter = letter;
+      if (text) current.answerText = text;
       continue;
     }
 
@@ -218,6 +253,7 @@ export function parseQuestionsFromDocxBuffer(buffer) {
         question: qMatch[1].trim(),
         options: [],
         answerLetter: null,
+        answerText: '',
         explanation: '',
         topic: '',
         points: 100,
@@ -226,12 +262,13 @@ export function parseQuestionsFromDocxBuffer(buffer) {
     }
 
     // Continuation or unnumbered question line
-    if (!current || (current.options.length > 0 && current.answerLetter)) {
+    if (!current || (current.options.length > 0 && (current.answerLetter || current.answerText))) {
       flushCurrent();
       current = {
         question: line,
         options: [],
         answerLetter: null,
+        answerText: '',
         explanation: '',
         topic: '',
         points: 100,
@@ -248,11 +285,12 @@ export function parseQuestionsFromDocxBuffer(buffer) {
     );
   }
 
-  const questions = parsed.map(({ answerLetter: _a, explanation: _e, ...q }) => q);
+  const questions = parsed.map(({ answerLetter: _a, answerText: _t, explanation: _e, ...q }) => q);
   const answerKey = {};
   for (const item of parsed) {
     answerKey[item.id] = {
       letter: item.answerLetter,
+      correctText: item.correctText,
       explanation: item.explanation,
     };
   }

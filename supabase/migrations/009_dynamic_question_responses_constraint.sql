@@ -13,3 +13,4 @@ alter table public.sat_answer_keys
 alter table public.sat_answer_keys
   add constraint sat_answer_keys_question_id_check
   check (question_id >= 1 and question_id <= 500);
+

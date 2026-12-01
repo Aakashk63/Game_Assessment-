@@ -16,10 +16,16 @@ import { CharacterAnimationState, CharacterId, SatQuestion, SatTeamId } from '..
 interface Skybound3DSceneProps {
   biome: SatQuestion['biome'];
   levelNumber: number;
+  totalQuestions?: number;
   blueEnergy: number;
   orangeEnergy: number;
+  blueScore?: number;
+  orangeScore?: number;
+  leadingTeam?: SatTeamId | 'TIE';
   myTeam: SatTeamId;
   myCharacterId: CharacterId;
+  blueCharacters?: CharacterId[];
+  orangeCharacters?: CharacterId[];
   myAnimationState: CharacterAnimationState;
   blueAnimState: CharacterAnimationState;
   orangeAnimState: CharacterAnimationState;
@@ -545,11 +551,13 @@ function Fallback2DRaceTrack({
   blueEnergy,
   orangeEnergy,
   levelNumber,
+  totalQuestions = 10,
 }: {
   biome: SatQuestion['biome'];
   blueEnergy: number;
   orangeEnergy: number;
   levelNumber: number;
+  totalQuestions?: number;
 }) {
   const biomeLabel =
     biome === 'floating_islands'
@@ -564,7 +572,7 @@ function Fallback2DRaceTrack({
     <div className="w-full h-full flex flex-col justify-between p-6 bg-gradient-to-b from-[#0b132b] via-[#131f42] to-[#0b132b] text-white">
       <div className="flex justify-between items-center text-xs font-black uppercase tracking-widest text-cyan-300">
         <span>Biome: {biomeLabel}</span>
-        <span>Stage {levelNumber}/10</span>
+        <span>Stage {levelNumber}/{totalQuestions}</span>
       </div>
 
       <div className="space-y-6 my-auto">
@@ -605,10 +613,16 @@ function Fallback2DRaceTrack({
 export function Skybound3DScene({
   biome,
   levelNumber,
+  totalQuestions = 10,
   blueEnergy,
   orangeEnergy,
+  blueScore,
+  orangeScore,
+  leadingTeam,
   myTeam,
   myCharacterId,
+  blueCharacters,
+  orangeCharacters,
   myAnimationState,
   blueAnimState,
   orangeAnimState,
@@ -616,9 +630,25 @@ export function Skybound3DScene({
   const hostRef = useRef<HTMLDivElement>(null);
   const [webglFailed, setWebglFailed] = useState(false);
 
+  const blueCharKey = (blueCharacters && blueCharacters.length > 0
+    ? blueCharacters
+    : [myTeam === 'BLUE' ? myCharacterId : 'nova']
+  )
+    .slice(0, 2)
+    .join(',');
+  const orangeCharKey = (orangeCharacters && orangeCharacters.length > 0
+    ? orangeCharacters
+    : [myTeam === 'ORANGE' ? myCharacterId : 'zuri']
+  )
+    .slice(0, 2)
+    .join(',');
+
   const stateRef = useRef({
     blueEnergy,
     orangeEnergy,
+    blueScore,
+    orangeScore,
+    leadingTeam,
     blueAnimState,
     orangeAnimState,
     myAnimationState,
@@ -627,6 +657,9 @@ export function Skybound3DScene({
   stateRef.current = {
     blueEnergy,
     orangeEnergy,
+    blueScore,
+    orangeScore,
+    leadingTeam,
     blueAnimState,
     orangeAnimState,
     myAnimationState,
@@ -872,20 +905,46 @@ export function Skybound3DScene({
     orangeVehicle.group.position.set(-3.0, 0.25, 1.55);
     scene.add(orangeVehicle.group);
 
-    const blueCharId: CharacterId = myTeam === 'BLUE' ? myCharacterId : 'nova';
-    const orangeCharId: CharacterId = myTeam === 'ORANGE' ? myCharacterId : 'zuri';
+    const blueList = blueCharKey.split(',').filter(Boolean) as CharacterId[];
+    const orangeList = orangeCharKey.split(',').filter(Boolean) as CharacterId[];
 
-    const bluePilot = buildStylizedCharacterRig(blueCharId, 'player');
-    bluePilot.group.scale.setScalar(0.56);
-    bluePilot.group.rotation.y = Math.PI / 2;
-    bluePilot.group.position.set(-0.22, -0.02, 0);
-    blueVehicle.group.add(bluePilot.group);
+    const bluePilots: ReturnType<typeof buildStylizedCharacterRig>[] = [];
+    blueList.forEach((charId, idx) => {
+      const pilot = buildStylizedCharacterRig(charId, 'player');
+      pilot.group.scale.setScalar(idx === 0 ? 0.56 : 0.44);
+      pilot.group.rotation.y = Math.PI / 2;
+      if (idx === 0) {
+        pilot.group.position.set(-0.22, -0.02, 0);
+        blueVehicle.group.add(pilot.group);
+      } else {
+        const wingPod = buildTeamVehicle('BLUE');
+        wingPod.group.scale.setScalar(0.76);
+        wingPod.group.position.set(-1.15, 0.22, -0.95);
+        pilot.group.position.set(-0.22, -0.02, 0);
+        wingPod.group.add(pilot.group);
+        blueVehicle.group.add(wingPod.group);
+      }
+      bluePilots.push(pilot);
+    });
 
-    const orangePilot = buildStylizedCharacterRig(orangeCharId, 'player');
-    orangePilot.group.scale.setScalar(0.56);
-    orangePilot.group.rotation.y = Math.PI / 2;
-    orangePilot.group.position.set(-0.22, -0.02, 0);
-    orangeVehicle.group.add(orangePilot.group);
+    const orangePilots: ReturnType<typeof buildStylizedCharacterRig>[] = [];
+    orangeList.forEach((charId, idx) => {
+      const pilot = buildStylizedCharacterRig(charId, 'player');
+      pilot.group.scale.setScalar(idx === 0 ? 0.56 : 0.44);
+      pilot.group.rotation.y = Math.PI / 2;
+      if (idx === 0) {
+        pilot.group.position.set(-0.22, -0.02, 0);
+        orangeVehicle.group.add(pilot.group);
+      } else {
+        const wingPod = buildTeamVehicle('ORANGE');
+        wingPod.group.scale.setScalar(0.76);
+        wingPod.group.position.set(-1.15, 0.22, 0.95);
+        pilot.group.position.set(-0.22, -0.02, 0);
+        wingPod.group.add(pilot.group);
+        orangeVehicle.group.add(wingPod.group);
+      }
+      orangePilots.push(pilot);
+    });
 
     // Interactive pointer parallax & turbine click boost
     const pointer = { x: 0, y: 0 };
@@ -915,11 +974,21 @@ export function Skybound3DScene({
       const t = clock.elapsedTime;
       const st = stateRef.current;
 
-      // Smoothly race along track (-4.5 .. +6.4) with clear authoritative lead/lag separation
-      const leadDiff = st.blueEnergy - st.orangeEnergy;
-      const leadOffset = Math.max(-3.2, Math.min(3.2, leadDiff * 0.16));
-      const targetBlueX = Math.max(-4.5, Math.min(6.4, -2.5 + (st.blueEnergy / 100) * 8.5 + leadOffset));
-      const targetOrangeX = Math.max(-4.5, Math.min(6.4, -2.5 + (st.orangeEnergy / 100) * 8.5 - leadOffset));
+      // Smoothly race along track (-4.5 .. +6.4) using authoritative leader & score/energy separation
+      const hasScores = typeof st.blueScore === 'number' && typeof st.orangeScore === 'number';
+      const scoreDiff = hasScores ? st.blueScore! - st.orangeScore! : st.blueEnergy - st.orangeEnergy;
+      const resolvedLeader: SatTeamId | 'TIE' =
+        st.leadingTeam ?? (scoreDiff > 0 ? 'BLUE' : scoreDiff < 0 ? 'ORANGE' : 'TIE');
+      const blueLeading = resolvedLeader === 'BLUE';
+      const orangeLeading = resolvedLeader === 'ORANGE';
+      const tied = resolvedLeader === 'TIE';
+
+      const leadGap = hasScores
+        ? Math.min(3.4, 1.35 + Math.abs(scoreDiff) / 160)
+        : Math.min(3.4, 1.35 + Math.abs(st.blueEnergy - st.orangeEnergy) * 0.14);
+      const leadOffset = tied ? 0 : blueLeading ? leadGap : -leadGap;
+      const targetBlueX = Math.max(-4.5, Math.min(6.4, -1.8 + (st.blueEnergy / 100) * 6.8 + leadOffset));
+      const targetOrangeX = Math.max(-4.5, Math.min(6.4, -1.8 + (st.orangeEnergy / 100) * 6.8 - leadOffset));
       blueX += (targetBlueX - blueX) * Math.min(1, dt * 4.5);
       orangeX += (targetOrangeX - orangeX) * Math.min(1, dt * 4.5);
 
@@ -927,10 +996,6 @@ export function Skybound3DScene({
       orangeVehicle.group.position.x = orangeX;
 
       if (!prefersReduced) {
-        const blueLeading = leadDiff > 0;
-        const orangeLeading = leadDiff < 0;
-        const tied = leadDiff === 0;
-
         // Hover suspension + banking roll + leader forward lean / trailing resistance
         blueVehicle.group.position.y =
           0.24 + Math.sin(t * (blueLeading ? 4.4 : 3.4)) * (blueLeading ? 0.1 : 0.06);
@@ -939,17 +1004,17 @@ export function Skybound3DScene({
         blueVehicle.group.rotation.x = Math.sin(t * 2.2) * 0.06;
         orangeVehicle.group.rotation.x = Math.cos(t * 2.2) * 0.06;
 
-        const targetBluePitch = tied ? 0 : blueLeading ? -0.09 : 0.08 + Math.sin(t * 11) * 0.025;
-        const targetOrangePitch = tied ? 0 : orangeLeading ? -0.09 : 0.08 + Math.cos(t * 11) * 0.025;
+        const targetBluePitch = tied ? 0 : blueLeading ? -0.11 : 0.09 + Math.sin(t * 11) * 0.025;
+        const targetOrangePitch = tied ? 0 : orangeLeading ? -0.11 : 0.09 + Math.cos(t * 11) * 0.025;
         blueVehicle.group.rotation.z += (targetBluePitch - blueVehicle.group.rotation.z) * Math.min(1, dt * 6);
         orangeVehicle.group.rotation.z += (targetOrangePitch - orangeVehicle.group.rotation.z) * Math.min(1, dt * 6);
 
-        const blueBoosting = st.blueAnimState === 'celebrate' || pulseBoost > 0.1;
-        const orangeBoosting = st.orangeAnimState === 'celebrate' || pulseBoost > 0.1;
+        const blueBoosting = st.blueAnimState === 'celebrate' || blueLeading || pulseBoost > 0.1;
+        const orangeBoosting = st.orangeAnimState === 'celebrate' || orangeLeading || pulseBoost > 0.1;
         pulseBoost = Math.max(0, pulseBoost - dt * 1.8);
 
-        const bFlame = blueBoosting ? 1.85 : blueLeading ? 1.45 + Math.sin(t * 26) * 0.22 : tied ? 1.0 + Math.sin(t * 26) * 0.22 : 0.72 + Math.sin(t * 18) * 0.12;
-        const oFlame = orangeBoosting ? 1.85 : orangeLeading ? 1.45 + Math.cos(t * 26) * 0.22 : tied ? 1.0 + Math.cos(t * 26) * 0.22 : 0.72 + Math.cos(t * 18) * 0.12;
+        const bFlame = blueBoosting ? 1.85 : tied ? 1.05 + Math.sin(t * 26) * 0.22 : 0.7 + Math.sin(t * 18) * 0.12;
+        const oFlame = orangeBoosting ? 1.85 : tied ? 1.05 + Math.cos(t * 26) * 0.22 : 0.7 + Math.cos(t * 18) * 0.12;
         blueVehicle.flameL.scale.set(bFlame, 1, 1);
         blueVehicle.flameR.scale.set(bFlame, 1, 1);
         orangeVehicle.flameL.scale.set(oFlame, 1, 1);
@@ -998,13 +1063,36 @@ export function Skybound3DScene({
         camera.lookAt(leadX * 0.45 + 1.4, 0.55, 0);
       }
 
-      if (bluePilot.rig) {
-        const anim = st.myTeam === 'BLUE' ? st.myAnimationState : st.blueAnimState;
-        animateArticulatedRig(bluePilot.rig, anim, t, pointer, prefersReduced, { seated: true });
+      const bPilotAnim: CharacterAnimationState =
+        st.myTeam === 'BLUE' && st.myAnimationState !== 'running'
+          ? st.myAnimationState
+          : blueLeading
+          ? st.blueAnimState === 'celebrate'
+            ? 'victory'
+            : 'celebrate'
+          : orangeLeading
+          ? 'incorrect'
+          : st.blueAnimState;
+      const oPilotAnim: CharacterAnimationState =
+        st.myTeam === 'ORANGE' && st.myAnimationState !== 'running'
+          ? st.myAnimationState
+          : orangeLeading
+          ? st.orangeAnimState === 'celebrate'
+            ? 'victory'
+            : 'celebrate'
+          : blueLeading
+          ? 'incorrect'
+          : st.orangeAnimState;
+
+      for (const pilot of bluePilots) {
+        if (pilot.rig) {
+          animateArticulatedRig(pilot.rig, bPilotAnim, t, pointer, prefersReduced, { seated: true });
+        }
       }
-      if (orangePilot.rig) {
-        const anim = st.myTeam === 'ORANGE' ? st.myAnimationState : st.orangeAnimState;
-        animateArticulatedRig(orangePilot.rig, anim, t, pointer, prefersReduced, { seated: true });
+      for (const pilot of orangePilots) {
+        if (pilot.rig) {
+          animateArticulatedRig(pilot.rig, oPilotAnim, t, pointer, prefersReduced, { seated: true });
+        }
       }
 
       if (composer) {
@@ -1045,7 +1133,7 @@ export function Skybound3DScene({
       composer?.dispose();
       renderer.dispose();
     };
-  }, [biome, levelNumber, myCharacterId, myTeam]);
+  }, [biome, levelNumber, blueCharKey, orangeCharKey]);
 
   if (webglFailed) {
     return (
@@ -1054,6 +1142,7 @@ export function Skybound3DScene({
         blueEnergy={blueEnergy}
         orangeEnergy={orangeEnergy}
         levelNumber={levelNumber}
+        totalQuestions={totalQuestions}
       />
     );
   }

@@ -96,7 +96,7 @@ export const GAME_META: Record<
   sat_challenge: {
     title: 'SAT Challenge Arena',
     subtitle: 'Think Fast. Solve Smart. Win the Arena.',
-    badge: '10-Stage Adventure',
+    badge: 'Skybound Arena',
     accentBg: 'from-indigo-600 via-blue-600 to-cyan-500',
     accentBorder: 'border-indigo-200',
     accentText: 'text-indigo-600',
@@ -104,7 +104,7 @@ export const GAME_META: Record<
     requiresCharacterSelection: true,
     instructions: [
       'Select and inspect your 3D Adventure Avatar, accompanied by Pip, your friendly arena guide.',
-      'Conquer 10 unique challenge worlds—from the Algebra Gate to the Championship Arena.',
+      'Conquer all dynamic SAT challenge stages—from the Algebra Gate to the Championship Arena.',
       'Read each SAT challenge carefully, select one option (A–D), and submit to trigger the world action!',
     ],
   },

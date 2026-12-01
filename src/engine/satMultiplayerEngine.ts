@@ -1,5 +1,6 @@
 import { SAT_QUESTIONS } from '../data/satQuestions.ts';
 import type {
+  CharacterId,
   SatBattleRoom,
   SatParticipant,
   SatPlayerStanding,
@@ -281,5 +282,25 @@ export function isQuestionRoundComplete(
     if (allSubmitted) return true;
   }
   return false;
+}
+
+/**
+ * Returns the ordered list of selected pilot CharacterIds for a team
+ * so every player sees all participants' actual chosen characters in 3D.
+ */
+export function getTeamPilotCharacters(
+  participants: SatParticipant[],
+  teamId: SatTeamId,
+  maxCount = 2
+): CharacterId[] {
+  const members = [...participants]
+    .filter((p) => p.teamId === teamId)
+    .sort((a, b) => a.joinedAt - b.joinedAt || a.playerId.localeCompare(b.playerId));
+  if (members.length === 0) {
+    return [teamId === 'BLUE' ? 'nova' : 'zuri'];
+  }
+  return members
+    .slice(0, Math.max(1, maxCount))
+    .map((m) => m.characterId || (teamId === 'BLUE' ? 'nova' : 'zuri'));
 }
 

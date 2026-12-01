@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -17,6 +17,7 @@ import { CHARACTERS } from '../data/characters';
 import {
   canStartMultiplayerBattle,
   POINTS_PER_CORRECT_ANSWER,
+  reconcileSatRoom,
   TEAM_CONFIG,
 } from '../engine/satMultiplayerEngine';
 import {
@@ -29,6 +30,7 @@ import { CharacterId, PlayerSession, SatBattleRoom, SatTeamId } from '../types/g
 interface SatMultiplayerLobbyProps {
   session: PlayerSession;
   initialRoom?: SatBattleRoom | null;
+  onRoomJoined?: (room: SatBattleRoom) => void;
   onEnterBattle: (room: SatBattleRoom) => void;
   onBack: () => void;
 }
@@ -36,6 +38,7 @@ interface SatMultiplayerLobbyProps {
 export function SatMultiplayerLobby({
   session,
   initialRoom = null,
+  onRoomJoined,
   onEnterBattle,
   onBack,
 }: SatMultiplayerLobbyProps) {
@@ -48,6 +51,8 @@ export function SatMultiplayerLobby({
     () => getActiveSatQuestions('sat_challenge').length
   );
 
+  const onRoomJoinedRef = useRef(onRoomJoined);
+  onRoomJoinedRef.current = onRoomJoined;
   const characterId: CharacterId = session.characterId ?? 'nova';
 
   useEffect(() => {
@@ -60,13 +65,21 @@ export function SatMultiplayerLobby({
 
   useEffect(() => {
     if (!room?.roomCode) return;
-    const unsub = satRoomService.subscribeRoom(room.roomCode, (updated) => {
-      setRoom(updated);
-    });
+    const applyUpdate = (incoming: SatBattleRoom) => {
+      setRoom((prev) => {
+        const next = prev ? reconcileSatRoom(prev, incoming) : incoming;
+        if (next.totalQuestions && next.totalQuestions > 0) {
+          setActiveQuestionCount(next.totalQuestions);
+        }
+        onRoomJoinedRef.current?.(next);
+        return next;
+      });
+    };
+    const unsub = satRoomService.subscribeRoom(room.roomCode, applyUpdate);
     const poll = window.setInterval(async () => {
       const fresh = await satRoomService.getRoom(room.roomCode);
-      if (fresh) setRoom(fresh);
-    }, 1200);
+      if (fresh) applyUpdate(fresh);
+    }, 2500);
     return () => {
       unsub();
       window.clearInterval(poll);
@@ -98,6 +111,7 @@ export function SatMultiplayerLobby({
         characterId
       );
       setRoom(created);
+      onRoomJoinedRef.current?.(created);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to create battle room.');
     } finally {
@@ -125,6 +139,7 @@ export function SatMultiplayerLobby({
       ]);
       if (qs && qs.length > 0) setActiveQuestionCount(qs.length);
       setRoom(joined);
+      onRoomJoinedRef.current?.(joined);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to join room.');
     } finally {
@@ -322,7 +337,7 @@ export function SatMultiplayerLobby({
                             p.playerId,
                             teamId === 'BLUE' ? 'ORANGE' : 'BLUE'
                           );
-                          if (next) setRoom(next);
+                          if (next) setRoom((prev) => (prev ? reconcileSatRoom(prev, next) : next));
                         }}
                         title={`Move ${p.studentName} to ${teamId === 'BLUE' ? 'Team Orange' : 'Team Blue'}`}
                         aria-label={`Switch team for ${p.studentName}`}
@@ -389,7 +404,7 @@ export function SatMultiplayerLobby({
               type="button"
               onClick={async () => {
                 const updated = await satRoomService.toggleReady(room.roomCode, session.playerId);
-                if (updated) setRoom(updated);
+                if (updated) setRoom((prev) => (prev ? reconcileSatRoom(prev, updated) : updated));
               }}
               className={`px-5 py-3 rounded-xl font-black text-xs uppercase tracking-widest transition-all cursor-pointer ${
                 me?.isReady
@@ -405,7 +420,7 @@ export function SatMultiplayerLobby({
                 type="button"
                 onClick={async () => {
                   const updated = await satRoomService.autoBalanceRoom(room.roomCode);
-                  if (updated) setRoom(updated);
+                  if (updated) setRoom((prev) => (prev ? reconcileSatRoom(prev, updated) : updated));
                 }}
                 className="px-4 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-black text-xs uppercase tracking-widest flex items-center gap-2 cursor-pointer"
               >
@@ -431,7 +446,7 @@ export function SatMultiplayerLobby({
                     room.roomCode,
                     'instructions'
                   );
-                  if (updated) setRoom(updated);
+                  if (updated) setRoom((prev) => (prev ? reconcileSatRoom(prev, updated) : updated));
                 }}
                 className="px-7 py-3.5 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 text-white font-black text-xs uppercase tracking-widest shadow-lg disabled:opacity-40 flex items-center gap-2 cursor-pointer"
               >

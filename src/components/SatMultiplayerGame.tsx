@@ -20,7 +20,9 @@ import {
 } from '../services/questionBankService';
 import {
   computeTeamStanding,
+  determineWinningTeam,
   findUnansweredQuestionNumbers,
+  getTeamPilotCharacters,
   isQuestionRoundComplete,
   POINTS_PER_CORRECT_ANSWER,
   reconcileSatRoom,
@@ -215,14 +217,27 @@ export function SatMultiplayerGame({
   const computedOrange = computeTeamStanding('ORANGE', room.participants, room.submissions, effectiveTotalQuestions);
   const blueStanding = {
     ...computedBlue,
-    normalizedScore: room.blueScore || computedBlue.normalizedScore,
-    energyPercent: room.blueEnergy || computedBlue.energyPercent,
+    normalizedScore:
+      typeof room.blueScore === 'number' ? room.blueScore : computedBlue.normalizedScore,
+    energyPercent:
+      typeof room.blueEnergy === 'number' ? room.blueEnergy : computedBlue.energyPercent,
   };
   const orangeStanding = {
     ...computedOrange,
-    normalizedScore: room.orangeScore || computedOrange.normalizedScore,
-    energyPercent: room.orangeEnergy || computedOrange.energyPercent,
+    normalizedScore:
+      typeof room.orangeScore === 'number' ? room.orangeScore : computedOrange.normalizedScore,
+    energyPercent:
+      typeof room.orangeEnergy === 'number' ? room.orangeEnergy : computedOrange.energyPercent,
   };
+  const leadingTeam = determineWinningTeam(blueStanding, orangeStanding);
+  const blueCharacters = useMemo(
+    () => getTeamPilotCharacters(room.participants, 'BLUE', 2),
+    [room.participants]
+  );
+  const orangeCharacters = useMemo(
+    () => getTeamPilotCharacters(room.participants, 'ORANGE', 2),
+    [room.participants]
+  );
 
   if (room.status === 'finished') {
     return (
@@ -503,11 +518,17 @@ export function SatMultiplayerGame({
             <div className="flex-1">
               <Skybound3DScene
                 biome={currentQuestion.biome}
-                levelNumber={room.currentQuestionIndex + 1}
+                levelNumber={safeQuestionIndex + 1}
+                totalQuestions={effectiveTotalQuestions}
                 blueEnergy={blueStanding.energyPercent}
                 orangeEnergy={orangeStanding.energyPercent}
+                blueScore={blueStanding.normalizedScore}
+                orangeScore={orangeStanding.normalizedScore}
+                leadingTeam={leadingTeam}
                 myTeam={myTeam}
-                myCharacterId={session.characterId ?? 'nova'}
+                myCharacterId={me?.characterId ?? session.characterId ?? 'nova'}
+                blueCharacters={blueCharacters}
+                orangeCharacters={orangeCharacters}
                 myAnimationState={myAnimState}
                 blueAnimState={blueAnim}
                 orangeAnimState={orangeAnim}
@@ -720,6 +741,14 @@ export function SatMultiplayerGame({
                           );
                           if (next) {
                             setRoom((prev) => reconcileSatRoom(prev, next));
+                            if (
+                              next.status === 'question_review' &&
+                              next.currentQuestionIndex === expectedIdx
+                            ) {
+                              advancingRef.current = false;
+                              setAdvancing(false);
+                              setAdvanceError('Could not advance stage. Please try again.');
+                            }
                           } else {
                             const fresh = await satRoomService.getRoom(room.roomCode);
                             if (fresh && (fresh.status !== 'question_review' || fresh.currentQuestionIndex !== expectedIdx)) {

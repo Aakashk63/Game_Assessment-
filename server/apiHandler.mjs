@@ -190,6 +190,12 @@ async function loadUnifiedStore() {
     const subs = Array.isArray(r.submissions) ? r.submissions : [];
     const qIdx = Number(r.current_question_index ?? 0);
     const totalQ = Math.max(1, Number(r.total_questions ?? defaultBank?.questions?.length ?? 10));
+    const maxMarks =
+      Array.isArray(defaultBank?.questions) && defaultBank.questions.length > 0
+        ? defaultBank.questions
+            .slice(0, totalQ)
+            .reduce((sum, item) => sum + Number(item?.points ?? 100), 0)
+        : totalQ * 100;
     const activeQId = defaultBank?.questions?.[qIdx]?.id ?? qIdx + 1;
     const statusStr = String(r.status || 'lobby');
     const startedAt = r.started_at ? new Date(r.started_at).getTime() : null;
@@ -223,7 +229,7 @@ async function loadUnifiedStore() {
         answeredCount: uniqueAnswered,
         remainingCount: Math.max(0, totalQ - uniqueAnswered),
         currentScore,
-        maxMarks: totalQ * 100,
+        maxMarks,
         correctCount,
         incorrectCount: Math.max(0, pSubs.length - correctCount),
         submissionStatus:
@@ -583,12 +589,23 @@ export async function handleApiRequest(req, res) {
           sendJson(res, 404, { error: `Question ${qId} not found in uploaded bank.` });
           return true;
         }
+        const normalizeText = (val) =>
+          String(val ?? '')
+            .trim()
+            .toLowerCase()
+            .replace(/\s+/g, ' ');
         const correctOpt = q.options.find((o) => o.letter === key.letter);
+        const correctText = key.correctText ?? correctOpt?.text ?? '';
+        const selectedOpt = q.options.find((o) => o.letter === selectedOption);
+        const submittedText = String(body.selectedText ?? selectedOpt?.text ?? '');
+        const isCorrect = correctText
+          ? normalizeText(submittedText) === normalizeText(correctText)
+          : selectedOption === key.letter;
         sendJson(res, 200, {
           isCustom: true,
-          isCorrect: selectedOption === key.letter,
+          isCorrect,
           correctOption: key.letter,
-          correctText: correctOpt?.text ?? '',
+          correctText,
           explanation: key.explanation ?? '',
         });
         return true;

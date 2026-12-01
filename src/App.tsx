@@ -20,6 +20,7 @@ import { CURRICULA } from './data/curricula';
 import { DEFAULT_TUG_SETTINGS } from './engine/tugEngine';
 import { audioService } from './services/audioService';
 import { birdBattleRoomService } from './services/birdBattleRoomService';
+import { refreshQuestionBankFromServer } from './services/questionBankService';
 import { satRoomService } from './services/satRoomService';
 import {
   createPlayerSession,
@@ -207,15 +208,27 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  // Pre-warm SAT question bank early when entering SAT Challenge flow
+  useEffect(() => {
+    if (pendingGame === 'sat_challenge' || activeSession?.selectedGame === 'sat_challenge') {
+      void refreshQuestionBankFromServer('sat_challenge');
+    }
+  }, [pendingGame, activeSession?.selectedGame]);
+
   // Recover active Skybound multiplayer room across browser refresh
   useEffect(() => {
     if (screen === Screen.ADMIN_PANEL || screen === Screen.DASHBOARD) return;
+    let cancelled = false;
     if (
       activeSession?.selectedGame === 'sat_challenge' &&
       activeSession.roomId &&
       !activeSatRoom
     ) {
-      satRoomService.getRoom(activeSession.roomId).then((room) => {
+      Promise.all([
+        refreshQuestionBankFromServer('sat_challenge').catch(() => null),
+        satRoomService.getRoom(activeSession.roomId),
+      ]).then(([, room]) => {
+        if (cancelled) return;
         if (room && room.status !== 'abandoned') {
           setActiveSatRoom(room);
           if (room.status === 'lobby') {
@@ -233,6 +246,7 @@ export function App() {
       !activeBirdRoom
     ) {
       birdBattleRoomService.getRoom(activeSession.roomId).then((room) => {
+        if (cancelled) return;
         if (room && room.status !== 'abandoned') {
           setActiveBirdRoom(room);
           if (room.status === 'lobby') {
@@ -245,7 +259,10 @@ export function App() {
         }
       });
     }
-  }, [activeSession, activeSatRoom, activeBirdRoom]);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSession, activeSatRoom, activeBirdRoom, screen]);
 
   useEffect(() => {
     const onFs = () => setIsFullscreen(document.fullscreenElement === rootRef.current);
@@ -312,6 +329,7 @@ export function App() {
 
   const handleConfirmCharacter = (characterId: CharacterId) => {
     if (!activeSession) return;
+    void refreshQuestionBankFromServer('sat_challenge');
     const updated = updateSessionCharacter(activeSession, characterId);
     setActiveSession(updated);
     // Multiplayer-only entry for SAT Challenge Arena
@@ -463,6 +481,21 @@ export function App() {
           <SatMultiplayerLobby
             session={activeSession}
             initialRoom={activeSatRoom}
+            onRoomJoined={(room) => {
+              const me = room.participants.find((p) => p.playerId === activeSession.playerId);
+              if (
+                activeSession.roomId !== room.roomCode ||
+                activeSession.teamId !== me?.teamId
+              ) {
+                const updatedSession = updateSessionRoomTeam(
+                  activeSession,
+                  room.roomCode,
+                  me?.teamId
+                );
+                setActiveSession(updatedSession);
+              }
+              setActiveSatRoom(room);
+            }}
             onEnterBattle={(room) => {
               const me = room.participants.find((p) => p.playerId === activeSession.playerId);
               const updatedSession = updateSessionRoomTeam(activeSession, room.roomCode, me?.teamId);
@@ -474,7 +507,16 @@ export function App() {
           />
         )}
 
-        {screen === Screen.SAT_MULTIPLAYER_GAME && activeSession && activeSatRoom && (
+        {screen === Screen.SAT_MULTIPLAYER_GAME && activeSession && !activeSatRoom && (
+        <div className="flex-1 bg-[#0b1120] text-white flex flex-col items-center justify-center p-6 text-center space-y-3">
+          <div className="w-10 h-10 rounded-full border-4 border-cyan-400 border-t-transparent animate-spin" />
+          <p className="text-sm font-black uppercase tracking-widest text-cyan-300">
+            Restoring battle room...
+          </p>
+        </div>
+      )}
+
+      {screen === Screen.SAT_MULTIPLAYER_GAME && activeSession && activeSatRoom && (
           <Suspense
             fallback={
               <div className="flex-1 flex items-center justify-center bg-[#0b1120] text-sm font-black uppercase tracking-widest text-cyan-400">

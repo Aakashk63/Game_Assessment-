@@ -54,18 +54,23 @@ function collectLocalSubmissions(roomCode: string, baseSubmissions: SatRoomSubmi
   return Array.from(map.values()).sort((a, b) => a.submittedAt - b.submittedAt);
 }
 
-function saveLocalSatRoom(room: SatBattleRoom) {
+function saveLocalSatRoom(room: SatBattleRoom, preserveAuthoritative = false) {
   if (typeof window === 'undefined') return;
-  const mergedSubmissions = collectLocalSubmissions(room.roomCode, room.submissions);
-  const blue = computeTeamStanding('BLUE', room.participants, mergedSubmissions);
-  const orange = computeTeamStanding('ORANGE', room.participants, mergedSubmissions);
+  const totalCount = Math.max(1, room.totalQuestions ?? TOTAL_SAT_QUESTIONS);
+  const mergedSubmissions = preserveAuthoritative
+    ? room.submissions
+    : collectLocalSubmissions(room.roomCode, room.submissions);
+  const blue = computeTeamStanding('BLUE', room.participants, mergedSubmissions, totalCount);
+  const orange = computeTeamStanding('ORANGE', room.participants, mergedSubmissions, totalCount);
   const hydrated: SatBattleRoom = {
     ...room,
     submissions: mergedSubmissions,
-    blueEnergy: blue.energyPercent,
-    orangeEnergy: orange.energyPercent,
-    blueScore: blue.normalizedScore,
-    orangeScore: orange.normalizedScore,
+    blueEnergy: preserveAuthoritative && typeof room.blueEnergy === 'number' ? room.blueEnergy : blue.energyPercent,
+    orangeEnergy:
+      preserveAuthoritative && typeof room.orangeEnergy === 'number' ? room.orangeEnergy : orange.energyPercent,
+    blueScore: preserveAuthoritative && typeof room.blueScore === 'number' ? room.blueScore : blue.normalizedScore,
+    orangeScore:
+      preserveAuthoritative && typeof room.orangeScore === 'number' ? room.orangeScore : orange.normalizedScore,
   };
   localStorage.setItem(`${SAT_ROOM_PREFIX}${room.roomCode}`, JSON.stringify(hydrated));
   if (typeof BroadcastChannel !== 'undefined') {
@@ -80,9 +85,10 @@ function loadLocalSatRoom(roomCode: string): SatBattleRoom | null {
   const raw = localStorage.getItem(`${SAT_ROOM_PREFIX}${roomCode}`);
   if (!raw) return null;
   const room = JSON.parse(raw) as SatBattleRoom;
+  const totalCount = Math.max(1, room.totalQuestions ?? TOTAL_SAT_QUESTIONS);
   const mergedSubmissions = collectLocalSubmissions(roomCode, room.submissions);
-  const blue = computeTeamStanding('BLUE', room.participants, mergedSubmissions);
-  const orange = computeTeamStanding('ORANGE', room.participants, mergedSubmissions);
+  const blue = computeTeamStanding('BLUE', room.participants, mergedSubmissions, totalCount);
+  const orange = computeTeamStanding('ORANGE', room.participants, mergedSubmissions, totalCount);
   return {
     ...room,
     submissions: mergedSubmissions,
@@ -91,6 +97,26 @@ function loadLocalSatRoom(roomCode: string): SatBattleRoom | null {
     blueScore: blue.normalizedScore,
     orangeScore: orange.normalizedScore,
   };
+}
+
+type SatRoomListener = (room: SatBattleRoom) => void;
+interface SharedSatChannelEntry {
+  channel: ReturnType<NonNullable<typeof supabase>['channel']>;
+  listeners: Set<SatRoomListener>;
+  subscribed: boolean;
+}
+const sharedSatChannels = new Map<string, SharedSatChannelEntry>();
+
+function broadcastSatRoomSync(room: SatBattleRoom) {
+  const clean = sanitizeRoomCode(room.roomCode);
+  const entry = sharedSatChannels.get(clean);
+  if (entry && entry.subscribed) {
+    void entry.channel.send({
+      type: 'broadcast',
+      event: 'room_sync',
+      payload: room,
+    });
+  }
 }
 
 function toDbRow(room: SatBattleRoom) {
@@ -158,7 +184,8 @@ async function persistSatRoom(room: SatBattleRoom): Promise<SatBattleRoom> {
         .single();
       if (!error && data) {
         const synced = fromDbRow(data as Record<string, unknown>);
-        saveLocalSatRoom(synced);
+        saveLocalSatRoom(synced, true);
+        broadcastSatRoomSync(synced);
         return synced;
       }
     } catch {
@@ -176,7 +203,8 @@ async function persistSatRoom(room: SatBattleRoom): Promise<SatBattleRoom> {
         const json = (await res.json()) as { row?: Record<string, unknown> };
         if (json.row) {
           const synced = fromDbRow(json.row);
-          saveLocalSatRoom(synced);
+          saveLocalSatRoom(synced, true);
+          broadcastSatRoomSync(synced);
           return synced;
         }
       }
@@ -343,7 +371,8 @@ export const satRoomService = {
         });
         if (!error && data) {
           const joined = fromDbRow(data as Record<string, unknown>);
-          saveLocalSatRoom(joined);
+          saveLocalSatRoom(joined, true);
+          broadcastSatRoomSync(joined);
           return joined;
         }
       } catch {
@@ -403,7 +432,8 @@ export const satRoomService = {
         });
         if (!error && data) {
           const synced = fromDbRow(data as Record<string, unknown>);
-          saveLocalSatRoom(synced);
+          saveLocalSatRoom(synced, true);
+          broadcastSatRoomSync(synced);
           return synced;
         }
       } catch {
@@ -429,7 +459,8 @@ export const satRoomService = {
         });
         if (!error && data) {
           const synced = fromDbRow(data as Record<string, unknown>);
-          saveLocalSatRoom(synced);
+          saveLocalSatRoom(synced, true);
+          broadcastSatRoomSync(synced);
           return synced;
         }
       } catch {
@@ -453,7 +484,8 @@ export const satRoomService = {
         });
         if (!error && data) {
           const synced = fromDbRow(data as Record<string, unknown>);
-          saveLocalSatRoom(synced);
+          saveLocalSatRoom(synced, true);
+          broadcastSatRoomSync(synced);
           return synced;
         }
       } catch {
@@ -481,7 +513,8 @@ export const satRoomService = {
         });
         if (!error && data) {
           const synced = fromDbRow(data as Record<string, unknown>);
-          saveLocalSatRoom(synced);
+          saveLocalSatRoom(synced, true);
+          broadcastSatRoomSync(synced);
           return synced;
         }
       } catch {
@@ -513,7 +546,7 @@ export const satRoomService = {
     const questionPoints = q?.points ?? POINTS_PER_CORRECT_ANSWER;
 
     // Evaluate locally only as fallback metadata; PostgreSQL submit_sat_battle_answer validates authoritatively on server
-    const local = evaluateAnswerLocally(questionId, selectedOption);
+    const local = evaluateAnswerLocally(questionId, selectedOption, 'sat_challenge', selectedText);
 
     if (supabase && clean.length === 6) {
       try {
@@ -530,7 +563,8 @@ export const satRoomService = {
         });
         if (!error && data) {
           const synced = fromDbRow(data as Record<string, unknown>);
-          saveLocalSatRoom(synced);
+          saveLocalSatRoom(synced, true);
+          broadcastSatRoomSync(synced);
           return synced;
         }
       } catch {
@@ -631,7 +665,8 @@ export const satRoomService = {
         });
         if (!error && data) {
           const synced = fromDbRow(data as Record<string, unknown>);
-          saveLocalSatRoom(synced);
+          saveLocalSatRoom(synced, true);
+          broadcastSatRoomSync(synced);
           return synced;
         }
       } catch {
@@ -643,8 +678,9 @@ export const satRoomService = {
     if (expectedQuestionIndex !== undefined && room.currentQuestionIndex !== expectedQuestionIndex) {
       return room;
     }
-    const blue = computeTeamStanding('BLUE', room.participants, room.submissions);
-    const orange = computeTeamStanding('ORANGE', room.participants, room.submissions);
+    const effectiveTotal = Math.max(1, room.totalQuestions ?? TOTAL_SAT_QUESTIONS);
+    const blue = computeTeamStanding('BLUE', room.participants, room.submissions, effectiveTotal);
+    const orange = computeTeamStanding('ORANGE', room.participants, room.submissions, effectiveTotal);
     return persistSatRoom({
       ...room,
       status: 'question_review',
@@ -677,7 +713,8 @@ export const satRoomService = {
           });
           if (!error && data) {
             const synced = fromDbRow(data as Record<string, unknown>);
-            saveLocalSatRoom(synced);
+            saveLocalSatRoom(synced, true);
+            broadcastSatRoomSync(synced);
             return synced;
           }
         } catch {
@@ -692,7 +729,7 @@ export const satRoomService = {
         return room;
       }
 
-      const effectiveTotal = Math.max(totalCount, room.totalQuestions ?? totalCount);
+      const effectiveTotal = totalCount;
       const blue = computeTeamStanding('BLUE', room.participants, room.submissions, effectiveTotal);
       const orange = computeTeamStanding('ORANGE', room.participants, room.submissions, effectiveTotal);
 
@@ -769,7 +806,8 @@ export const satRoomService = {
       }
       if (data) {
         const synced = fromDbRow(data as Record<string, unknown>);
-        saveLocalSatRoom(synced);
+        saveLocalSatRoom(synced, true);
+        broadcastSatRoomSync(synced);
         return synced;
       }
     }
@@ -801,27 +839,64 @@ export const satRoomService = {
   },
 
   subscribeRoom(roomCode: string, onUpdate: (room: SatBattleRoom) => void): () => void {
-    if (supabase) {
+    const clean = sanitizeRoomCode(roomCode);
+    let cleanRealtime: (() => void) | null = null;
+
+    if (supabase && clean.length === 6) {
       const sb = supabase;
-      const channel = sb
-        .channel(`sat-battle-${roomCode}`)
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'sat_battle_rooms', filter: `room_code=eq.${roomCode}` },
-          (payload) => {
-            if (payload.new) {
-              onUpdate(fromDbRow(payload.new as Record<string, unknown>));
+      let entry = sharedSatChannels.get(clean);
+      if (!entry) {
+        const listeners = new Set<SatRoomListener>();
+        const channel = sb
+          .channel(`sat-battle-sync-${clean}`, {
+            config: { broadcast: { self: false } },
+          })
+          .on('broadcast', { event: 'room_sync' }, ({ payload }) => {
+            if (payload && typeof payload === 'object' && 'roomCode' in payload) {
+              const incoming = payload as SatBattleRoom;
+              saveLocalSatRoom(incoming, true);
+              for (const listener of entry!.listeners) {
+                listener(incoming);
+              }
             }
+          })
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'sat_battle_rooms', filter: `room_code=eq.${clean}` },
+            (payload) => {
+              if (payload.new) {
+                const parsed = fromDbRow(payload.new as Record<string, unknown>);
+                saveLocalSatRoom(parsed, true);
+                for (const listener of entry!.listeners) {
+                  listener(parsed);
+                }
+              }
+            }
+          );
+
+        entry = { channel, listeners, subscribed: false };
+        sharedSatChannels.set(clean, entry);
+        channel.subscribe((status) => {
+          if (entry && status === 'SUBSCRIBED') {
+            entry.subscribed = true;
           }
-        )
-        .subscribe();
-      return () => {
-        sb.removeChannel(channel);
+        });
+      }
+
+      entry.listeners.add(onUpdate);
+      cleanRealtime = () => {
+        const current = sharedSatChannels.get(clean);
+        if (!current) return;
+        current.listeners.delete(onUpdate);
+        if (current.listeners.size === 0) {
+          sharedSatChannels.delete(clean);
+          void sb.removeChannel(current.channel);
+        }
       };
     }
 
     const onStorage = (e: StorageEvent) => {
-      if (e.key === `${SAT_ROOM_PREFIX}${roomCode}` && e.newValue) {
+      if (e.key === `${SAT_ROOM_PREFIX}${clean}` && e.newValue) {
         onUpdate(JSON.parse(e.newValue) as SatBattleRoom);
       }
     };
@@ -831,11 +906,12 @@ export const satRoomService = {
     if (typeof BroadcastChannel !== 'undefined') {
       bc = new BroadcastChannel(SAT_CHANNEL_NAME);
       bc.onmessage = (e: MessageEvent<SatBattleRoom>) => {
-        if (e.data?.roomCode === roomCode) onUpdate(e.data);
+        if (e.data?.roomCode === clean) onUpdate(e.data);
       };
     }
 
     return () => {
+      cleanRealtime?.();
       window.removeEventListener('storage', onStorage);
       bc?.close();
     };

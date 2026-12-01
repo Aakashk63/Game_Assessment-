@@ -8,11 +8,12 @@ export interface StoredQuestionBank {
   fileName: string;
   uploadedAt: number;
   questions: SatQuestion[];
-  answerKey: Record<number, { letter: SatOptionLetter; explanation: string }>;
+  answerKey: Record<number, { letter: SatOptionLetter; correctText?: string; explanation: string }>;
 }
 
 const Q_STORAGE_PREFIX = 'edugames_custom_qbank_';
 const Q_CHANNEL_NAME = 'edugames_question_bank_sync';
+const inFlightRefresh = new Map<QuestionBankGameId, Promise<readonly SatQuestion[]>>();
 
 export function getStoredCustomQuestionBank(gameId: QuestionBankGameId): StoredQuestionBank | null {
   if (typeof window === 'undefined') return null;
@@ -57,58 +58,85 @@ export function getActiveSatQuestions(gameId: QuestionBankGameId = 'sat_challeng
 }
 
 export async function refreshQuestionBankFromServer(
-  gameId: QuestionBankGameId
+  gameId: QuestionBankGameId,
+  force = false
 ): Promise<readonly SatQuestion[]> {
-  if (supabase) {
-    try {
-      const { data, error } = await supabase
-        .from('custom_question_banks')
-        .select('*')
-        .eq('game_id', gameId)
-        .maybeSingle();
-      if (!error) {
-        if (data && Array.isArray(data.questions) && data.questions.length > 0) {
-          const bank: StoredQuestionBank = {
-            fileName: String(data.file_name || 'uploaded.docx'),
-            uploadedAt: data.uploaded_at ? new Date(String(data.uploaded_at)).getTime() : Date.now(),
-            questions: data.questions as SatQuestion[],
-            answerKey: (data.answer_key as StoredQuestionBank['answerKey']) ?? {},
-          };
-          setStoredCustomQuestionBank(gameId, bank);
-          return bank.questions;
-        }
-        setStoredCustomQuestionBank(gameId, null);
-        return SAT_QUESTIONS;
-      }
-    } catch {
-      // fall through to /api
-    }
+  if (!force && inFlightRefresh.has(gameId)) {
+    return inFlightRefresh.get(gameId)!;
   }
 
-  if (typeof fetch === 'undefined') return getActiveSatQuestions(gameId);
-  try {
-    const res = await fetch(`/api/games/${gameId}/questions`);
-    if (!res.ok) return getActiveSatQuestions(gameId);
-    const data = (await res.json()) as {
-      isCustom: boolean;
-      fileName?: string;
-      uploadedAt?: number;
-      questions?: SatQuestion[] | null;
-    };
-    if (data.isCustom && Array.isArray(data.questions) && data.questions.length > 0) {
-      const existing = getStoredCustomQuestionBank(gameId);
-      setStoredCustomQuestionBank(gameId, {
-        fileName: data.fileName || 'uploaded.docx',
-        uploadedAt: data.uploadedAt || Date.now(),
-        questions: data.questions,
-        answerKey: existing?.answerKey ?? {},
-      });
-      return data.questions;
+  const run = (async (): Promise<readonly SatQuestion[]> => {
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('custom_question_banks')
+          .select('*')
+          .eq('game_id', gameId)
+          .maybeSingle();
+        if (!error) {
+          if (data && Array.isArray(data.questions) && data.questions.length > 0) {
+            const questions = data.questions as SatQuestion[];
+            const rawKey = (data.answer_key as StoredQuestionBank['answerKey']) ?? {};
+            const hydratedKey: StoredQuestionBank['answerKey'] = {};
+            for (const q of questions) {
+              const entry = rawKey[q.id];
+              if (entry) {
+                const matchedOpt = q.options.find((o) => o.letter === entry.letter);
+                hydratedKey[q.id] = {
+                  ...entry,
+                  correctText: entry.correctText ?? matchedOpt?.text ?? '',
+                };
+              }
+            }
+            const bank: StoredQuestionBank = {
+              fileName: String(data.file_name || 'uploaded.docx'),
+              uploadedAt: data.uploaded_at ? new Date(String(data.uploaded_at)).getTime() : Date.now(),
+              questions,
+              answerKey: hydratedKey,
+            };
+            setStoredCustomQuestionBank(gameId, bank);
+            return bank.questions;
+          }
+          setStoredCustomQuestionBank(gameId, null);
+          return SAT_QUESTIONS;
+        }
+      } catch {
+        // fall through to /api
+      }
     }
-    setStoredCustomQuestionBank(gameId, null);
-    return SAT_QUESTIONS;
-  } catch {
-    return getActiveSatQuestions(gameId);
+
+    if (typeof fetch === 'undefined') return getActiveSatQuestions(gameId);
+    try {
+      const res = await fetch(`/api/games/${gameId}/questions`);
+      if (!res.ok) return getActiveSatQuestions(gameId);
+      const data = (await res.json()) as {
+        isCustom: boolean;
+        fileName?: string;
+        uploadedAt?: number;
+        questions?: SatQuestion[] | null;
+      };
+      if (data.isCustom && Array.isArray(data.questions) && data.questions.length > 0) {
+        const existing = getStoredCustomQuestionBank(gameId);
+        setStoredCustomQuestionBank(gameId, {
+          fileName: data.fileName || 'uploaded.docx',
+          uploadedAt: data.uploadedAt || Date.now(),
+          questions: data.questions,
+          answerKey: existing?.answerKey ?? {},
+        });
+        return data.questions;
+      }
+      setStoredCustomQuestionBank(gameId, null);
+      return SAT_QUESTIONS;
+    } catch {
+      return getActiveSatQuestions(gameId);
+    }
+  })();
+
+  inFlightRefresh.set(gameId, run);
+  try {
+    return await run;
+  } finally {
+    inFlightRefresh.delete(gameId);
   }
 }
 

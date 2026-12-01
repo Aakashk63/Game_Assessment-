@@ -23,6 +23,7 @@ import {
 } from '../src/engine/colorBurstEngine.ts';
 import { SAT_QUESTIONS } from '../src/data/satQuestions.ts';
 import { evaluateAnswerLocally } from '../src/engine/satEvaluator.ts';
+import { setStoredCustomQuestionBank } from '../src/services/questionBankService.ts';
 import { calculateSatSummary, getAchievementTitle } from '../src/engine/satEngine.ts';
 import {
   balanceTeams,
@@ -31,6 +32,7 @@ import {
   computeTeamStanding,
   determineWinningTeam,
   findUnansweredQuestionNumbers,
+  getTeamPilotCharacters,
   isQuestionRoundComplete,
   reconcileSatRoom,
 } from '../src/engine/satMultiplayerEngine.ts';
@@ -875,4 +877,139 @@ test('Supports 20-question dynamic scoring with variable per-question marks', ()
     true,
     'Round completes only when every connected student submits'
   );
+});
+
+test('evaluateAnswerLocally grades custom bank by answer value without legacy key leakage', () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  const originalLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  const mem = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+    removeItem: (k: string) => {
+      mem.delete(k);
+    },
+  };
+  (globalThis as { window?: unknown }).window = { localStorage: mockStorage };
+  (globalThis as { localStorage?: unknown }).localStorage = mockStorage;
+
+  try {
+    setStoredCustomQuestionBank('sat_challenge', {
+      fileName: 'custom-15.docx',
+      uploadedAt: 1000,
+      questions: [
+        {
+          id: 1,
+          levelCode: 'LEVEL 01',
+          levelTitle: 'STAGE 1',
+          topicName: 'Grammar',
+          biome: 'floating_islands',
+          environmentTitle: 'Sector 1',
+          mechanicDescription: 'Solve',
+          storyPrompt: 'Q1',
+          question: 'Choose the correct word.',
+          options: [
+            { letter: 'A', text: 'wrong' },
+            { letter: 'B', text: 'clearly' },
+            { letter: 'C', text: 'bad' },
+            { letter: 'D', text: 'poor' },
+          ],
+          themeAccent: '#3b82f6',
+          points: 100,
+        },
+        {
+          id: 15,
+          levelCode: 'LEVEL 15',
+          levelTitle: 'STAGE 15',
+          topicName: 'Syntax',
+          biome: 'championship_arena',
+          environmentTitle: 'Sector 15',
+          mechanicDescription: 'Solve',
+          storyPrompt: 'Q15',
+          question: 'Choose Q15.',
+          options: [
+            { letter: 'A', text: 'alpha' },
+            { letter: 'B', text: 'beta' },
+            { letter: 'C', text: 'gamma' },
+            { letter: 'D', text: 'delta' },
+          ],
+          themeAccent: '#3b82f6',
+          points: 100,
+        },
+      ],
+      answerKey: {
+        1: { letter: 'B', correctText: 'clearly', explanation: 'Adverb needed.' },
+      },
+    });
+
+    // Shuffled option where text 'clearly' moved to option D must still be graded correct
+    const shuffledMatch = evaluateAnswerLocally(1, 'D', 'sat_challenge', '  CLEARLY ');
+    assert.equal(shuffledMatch.isCorrect, true);
+    assert.equal(shuffledMatch.correctText, 'clearly');
+
+    // Q1 where legacy key is C must NOT treat C as correct under custom bank
+    const wrongLetter = evaluateAnswerLocally(1, 'C', 'sat_challenge', 'bad');
+    assert.equal(wrongLetter.isCorrect, false);
+
+    // Q15 missing answerKey entry under custom bank must NOT throw or leak legacy keys
+    const q15NoThrow = evaluateAnswerLocally(15, 'A', 'sat_challenge', 'alpha');
+    assert.equal(q15NoThrow.isCorrect, false);
+    assert.equal(q15NoThrow.correctText, '');
+  } finally {
+    (globalThis as { window?: unknown }).window = originalWindow;
+    (globalThis as { localStorage?: unknown }).localStorage = originalLocalStorage;
+  }
+});
+
+test('getTeamPilotCharacters returns every players chosen character per team without defaults', () => {
+  const roster = [
+    {
+      playerId: 'p1',
+      studentName: 'HostA',
+      characterId: 'kael' as const,
+      teamId: 'BLUE' as const,
+      isHost: true,
+      isReady: true,
+      connected: true,
+      joinedAt: 10,
+      lastSeenAt: 10,
+    },
+    {
+      playerId: 'p2',
+      studentName: 'AllyB',
+      characterId: 'zuri' as const,
+      teamId: 'BLUE' as const,
+      isHost: false,
+      isReady: true,
+      connected: true,
+      joinedAt: 20,
+      lastSeenAt: 20,
+    },
+    {
+      playerId: 'p3',
+      studentName: 'OppC',
+      characterId: 'kael' as const,
+      teamId: 'ORANGE' as const,
+      isHost: false,
+      isReady: true,
+      connected: true,
+      joinedAt: 30,
+      lastSeenAt: 30,
+    },
+    {
+      playerId: 'p4',
+      studentName: 'OppD',
+      characterId: 'nova' as const,
+      teamId: 'ORANGE' as const,
+      isHost: false,
+      isReady: true,
+      connected: true,
+      joinedAt: 40,
+      lastSeenAt: 40,
+    },
+  ];
+  assert.deepEqual(getTeamPilotCharacters(roster, 'BLUE'), ['kael', 'zuri']);
+  assert.deepEqual(getTeamPilotCharacters(roster, 'ORANGE'), ['kael', 'nova']);
 });

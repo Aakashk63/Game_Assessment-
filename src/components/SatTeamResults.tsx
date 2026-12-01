@@ -41,17 +41,21 @@ export function SatTeamResults({
   const computedOrange = computeTeamStanding('ORANGE', room.participants, room.submissions, totalQuestionsCount);
   const blueStanding = {
     ...computedBlue,
-    normalizedScore: room.blueScore || computedBlue.normalizedScore,
-    energyPercent: room.blueEnergy || computedBlue.energyPercent,
+    normalizedScore: typeof room.blueScore === 'number' ? room.blueScore : computedBlue.normalizedScore,
+    energyPercent: typeof room.blueEnergy === 'number' ? room.blueEnergy : computedBlue.energyPercent,
   };
   const orangeStanding = {
     ...computedOrange,
-    normalizedScore: room.orangeScore || computedOrange.normalizedScore,
-    energyPercent: room.orangeEnergy || computedOrange.energyPercent,
+    normalizedScore: typeof room.orangeScore === 'number' ? room.orangeScore : computedOrange.normalizedScore,
+    energyPercent: typeof room.orangeEnergy === 'number' ? room.orangeEnergy : computedOrange.energyPercent,
   };
   const winner = room.winnerTeam ?? determineWinningTeam(blueStanding, orangeStanding);
   const playerStandings = computeAllPlayerStandings(room.participants, room.submissions);
   const mySubmissions = room.submissions.filter((s) => s.playerId === session.playerId);
+  const myAttemptedCount = new Set(mySubmissions.map((s) => s.questionId)).size;
+  const myCorrectCount = mySubmissions.filter((s) => s.isCorrect).length;
+  const myIncorrectCount = Math.max(0, myAttemptedCount - myCorrectCount);
+  const myTotalScore = mySubmissions.reduce((sum, s) => sum + (s.pointsAwarded || 0), 0);
 
   const completionSeconds =
     room.startedAt && room.finishedAt
@@ -157,6 +161,35 @@ export function SatTeamResults({
                   ? 'Outstanding teamwork! Your Skybound Energy Race squad conquered the Championship Arena.'
                   : 'Great effort! Every challenge solved powered your team forward—review your answers and race again!'}
               </p>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 pt-1">
+              <div className="rounded-xl bg-slate-950/70 border border-slate-800 px-3 py-2">
+                <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Questions</p>
+                <p className="text-sm font-black text-white">{totalQuestionsCount}</p>
+              </div>
+              <div className="rounded-xl bg-slate-950/70 border border-slate-800 px-3 py-2">
+                <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Attempted</p>
+                <p className="text-sm font-black text-cyan-300">
+                  {myAttemptedCount}/{totalQuestionsCount}
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-950/70 border border-slate-800 px-3 py-2">
+                <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Correct</p>
+                <p className="text-sm font-black text-emerald-400">{myCorrectCount}</p>
+              </div>
+              <div className="rounded-xl bg-slate-950/70 border border-slate-800 px-3 py-2">
+                <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Incorrect</p>
+                <p className="text-sm font-black text-rose-400">{myIncorrectCount}</p>
+              </div>
+              <div className="rounded-xl bg-slate-950/70 border border-slate-800 px-3 py-2">
+                <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Your Score</p>
+                <p className="text-sm font-black text-amber-300">{myTotalScore} pts</p>
+              </div>
+              <div className="rounded-xl bg-emerald-950/40 border border-emerald-500/40 px-3 py-2">
+                <p className="text-[9px] font-black uppercase tracking-widest text-emerald-300">Status</p>
+                <p className="text-sm font-black text-white uppercase">Completed</p>
+              </div>
             </div>
 
             {/* Winning & Runner-up Team Cards */}
