@@ -1,8 +1,8 @@
 import { useEffect } from 'react';
 import { Award, CheckCircle2, Home, RotateCcw, Trophy, Users, XCircle } from 'lucide-react';
 import { CHARACTERS } from '../data/characters';
-import { SAT_QUESTIONS } from '../data/satQuestions';
 import { SAT_ASSESSMENT_NAME } from '../engine/satEngine';
+import { getActiveSatQuestions } from '../services/questionBankService';
 import {
   computeAllPlayerStandings,
   computeTeamStanding,
@@ -31,8 +31,14 @@ export function SatTeamResults({
   onPlayAgain,
   onReturnDashboard,
 }: SatTeamResultsProps) {
-  const computedBlue = computeTeamStanding('BLUE', room.participants, room.submissions);
-  const computedOrange = computeTeamStanding('ORANGE', room.participants, room.submissions);
+  const activeQuestions = getActiveSatQuestions('sat_challenge');
+  const totalQuestionsCount = Math.max(
+    1,
+    room.totalQuestions ?? activeQuestions.length
+  );
+  const displayQuestions = activeQuestions.slice(0, totalQuestionsCount);
+  const computedBlue = computeTeamStanding('BLUE', room.participants, room.submissions, totalQuestionsCount);
+  const computedOrange = computeTeamStanding('ORANGE', room.participants, room.submissions, totalQuestionsCount);
   const blueStanding = {
     ...computedBlue,
     normalizedScore: room.blueScore || computedBlue.normalizedScore,
@@ -54,7 +60,10 @@ export function SatTeamResults({
 
   useEffect(() => {
     const myCorrect = mySubmissions.filter((s) => s.isCorrect).length;
-    const myTotal = SAT_QUESTIONS.length;
+    const myTotal = totalQuestionsCount;
+    const myPoints = mySubmissions.reduce((sum, s) => sum + (s.pointsAwarded || 0), 0);
+    const maxPoints =
+      displayQuestions.reduce((sum, q) => sum + (q.points ?? 100), 0) || myTotal * 100;
     const accuracy = Math.round((myCorrect / myTotal) * 100);
 
     for (const sub of mySubmissions) {
@@ -75,12 +84,12 @@ export function SatTeamResults({
       sessionId: session.sessionId,
       studentName: session.studentName,
       characterId: session.characterId ?? 'nova',
-      assessmentName: `${SAT_ASSESSMENT_NAME} (Skybound Room ${room.roomCode})`,
+      assessmentName: `${room.assessmentName || SAT_ASSESSMENT_NAME} (Skybound Room ${room.roomCode})`,
       totalQuestions: myTotal,
       correctAnswers: myCorrect,
       incorrectAnswers: myTotal - myCorrect,
-      totalScore: myCorrect * 100,
-      maxScore: myTotal * 100,
+      totalScore: myPoints,
+      maxScore: maxPoints,
       accuracy,
       completionTimeSeconds: completionSeconds,
       achievementTitle:
@@ -282,14 +291,14 @@ export function SatTeamResults({
                 </tr>
               </thead>
               <tbody>
-                {SAT_QUESTIONS.map((q, idx) => {
+                {displayQuestions.map((q, idx) => {
                   const sub = mySubmissions.find((s) => s.questionId === q.id);
                   return (
                     <tr key={q.id} className="border-t border-slate-800">
                       <td className="p-3 font-black text-slate-400">{idx + 1}</td>
                       <td className="p-3 font-semibold text-slate-200 min-w-[230px]">{q.question}</td>
                       <td className="p-3 text-slate-300 font-bold">
-                        {sub ? `${sub.selectedOption}) ${sub.selectedText}` : 'No answer (Timeout)'}
+                        {sub ? `${sub.selectedOption}) ${sub.selectedText}` : 'Unanswered'}
                       </td>
                       <td className="p-3 text-emerald-300 font-bold">
                         {sub ? `${sub.correctOption}) ${sub.correctText}` : '—'}
@@ -297,7 +306,7 @@ export function SatTeamResults({
                       <td className="p-3">
                         {sub?.isCorrect ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 font-black text-xs">
-                            <CheckCircle2 size={13} /> +100
+                            <CheckCircle2 size={13} /> +{sub.pointsAwarded ?? q.points ?? 100}
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-500/20 text-rose-300 font-black text-xs">

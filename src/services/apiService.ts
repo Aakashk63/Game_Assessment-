@@ -58,12 +58,35 @@ export interface AdminAnswerEntry extends AnswerRecordPayload {
   submittedAt: number;
 }
 
+export interface LiveAssessmentSession {
+  key: string;
+  roomCode: string;
+  playerId: string;
+  studentName: string;
+  teamId: SatTeamId;
+  assessmentName: string;
+  status: string;
+  startedAt: number | null;
+  finishedAt: number | null;
+  currentQuestionNumber: number;
+  totalQuestions: number;
+  answeredCount: number;
+  remainingCount: number;
+  currentScore: number;
+  maxMarks: number;
+  correctCount: number;
+  incorrectCount: number;
+  submissionStatus: 'Submitted Current' | 'Answering' | 'Completed' | 'Lobby';
+  updatedAt: number;
+}
+
 export interface AdminOverviewData {
   storage?: 'supabase' | 'local';
   members: AdminMemberSummary[];
   scores: AdminScoreEntry[];
   answers: AdminAnswerEntry[];
   topByGame: Record<string, AdminScoreEntry | null>;
+  liveAssessments?: LiveAssessmentSession[];
   customQuestions: {
     sat_challenge: (StoredQuestionBank & { count: number }) | null;
     bird_strike: (StoredQuestionBank & { count: number }) | null;
@@ -348,10 +371,15 @@ export const apiService = {
   async fetchAdminOverview(): Promise<AdminOverviewData> {
     if (supabase) {
       try {
-        const [scoresRes, ansRes, banksRes] = await Promise.all([
+        const [scoresRes, ansRes, banksRes, roomsRes] = await Promise.all([
           supabase.from('game_scores').select('*').order('recorded_at', { ascending: false }).limit(2000),
           supabase.from('game_question_answers').select('*').order('submitted_at', { ascending: false }).limit(5000),
           supabase.from('custom_question_banks').select('*'),
+          supabase
+            .from('sat_battle_rooms')
+            .select('room_code,status,current_question_index,total_questions,assessment_name,participants,submissions,started_at,finished_at,updated_at')
+            .order('updated_at', { ascending: false })
+            .limit(60),
         ]);
         if (!scoresRes.error && !ansRes.error && !banksRes.error) {
           const scores: AdminScoreEntry[] = (scoresRes.data ?? []).map((r) => ({
@@ -458,6 +486,71 @@ export const apiService = {
             }
           }
 
+          const liveAssessments: LiveAssessmentSession[] = [];
+          const defaultBank = customQuestions.sat_challenge;
+          for (const r of roomsRes?.data ?? []) {
+            const parts = Array.isArray(r.participants) ? (r.participants as Array<Record<string, unknown>>) : [];
+            const subs = Array.isArray(r.submissions) ? (r.submissions as Array<Record<string, unknown>>) : [];
+            const qIdx = Number(r.current_question_index ?? 0);
+            const bankQuestions = defaultBank?.questions;
+            const totalQ = Math.max(
+              1,
+              Number(r.total_questions ?? bankQuestions?.length ?? 10)
+            );
+            const activeQId = bankQuestions?.[qIdx]?.id ?? qIdx + 1;
+            const maxMarks = totalQ * 100;
+            const statusStr = String(r.status || 'lobby');
+            const startedAt = r.started_at ? new Date(String(r.started_at)).getTime() : null;
+            const finishedAt = r.finished_at ? new Date(String(r.finished_at)).getTime() : null;
+            const updatedAt = r.updated_at ? new Date(String(r.updated_at)).getTime() : Date.now();
+            const roomCode = String(r.room_code);
+            const assessmentName = String(r.assessment_name || defaultBank?.fileName || 'SAT Challenge Arena');
+
+            for (const p of parts) {
+              const pid = String(p.playerId || '');
+              const sName = String(p.studentName || 'Student');
+              const teamId = (p.teamId as SatTeamId) || 'BLUE';
+              const pSubs = subs.filter((s) => String(s.playerId) === pid);
+              const uniqueAnswered = new Set(pSubs.map((s) => String(s.questionId))).size;
+              const correctCount = pSubs.filter((s) => Boolean(s.isCorrect)).length;
+              const currentScore = pSubs.reduce(
+                (acc, s) => acc + Number(s.pointsAwarded ?? (s.isCorrect ? 100 : 0)),
+                0
+              );
+              const answeredCurrent = pSubs.some((s) => Number(s.questionId) === activeQId);
+              const subStatus: LiveAssessmentSession['submissionStatus'] =
+                statusStr === 'finished'
+                  ? 'Completed'
+                  : statusStr === 'lobby' || statusStr === 'instructions'
+                  ? 'Lobby'
+                  : answeredCurrent
+                  ? 'Submitted Current'
+                  : 'Answering';
+
+              liveAssessments.push({
+                key: `${roomCode}:${pid}`,
+                roomCode,
+                playerId: pid,
+                studentName: sName,
+                teamId,
+                assessmentName,
+                status: statusStr,
+                startedAt: startedAt ?? (p.joinedAt ? Number(p.joinedAt) : null),
+                finishedAt,
+                currentQuestionNumber: Math.min(totalQ, qIdx + 1),
+                totalQuestions: totalQ,
+                answeredCount: uniqueAnswered,
+                remainingCount: Math.max(0, totalQ - uniqueAnswered),
+                currentScore,
+                maxMarks,
+                correctCount,
+                incorrectCount: Math.max(0, pSubs.length - correctCount),
+                submissionStatus: subStatus,
+                updatedAt,
+              });
+            }
+          }
+
           return {
             storage: 'supabase',
             members: Array.from(membersMap.values()).sort(
@@ -469,6 +562,7 @@ export const apiService = {
             scores,
             answers,
             topByGame,
+            liveAssessments,
             customQuestions,
           };
         }
@@ -517,6 +611,11 @@ export const apiService = {
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'custom_question_banks' },
+          onRefresh
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'sat_battle_rooms' },
           onRefresh
         )
         .subscribe();

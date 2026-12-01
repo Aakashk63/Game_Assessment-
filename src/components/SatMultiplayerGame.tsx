@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   CheckCircle2,
-  Clock,
   Flag,
   Play,
   Rocket,
@@ -20,12 +20,11 @@ import {
 } from '../services/questionBankService';
 import {
   computeTeamStanding,
+  findUnansweredQuestionNumbers,
   isQuestionRoundComplete,
   POINTS_PER_CORRECT_ANSWER,
-  QUESTION_DURATION_SECONDS,
   reconcileSatRoom,
   TEAM_CONFIG,
-  TOTAL_SAT_QUESTIONS,
 } from '../engine/satMultiplayerEngine';
 import { audioService } from '../services/audioService';
 import { satRoomService } from '../services/satRoomService';
@@ -60,16 +59,17 @@ export function SatMultiplayerGame({
   const [selectedOption, setSelectedOption] = useState<SatOptionLetter | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [advancing, setAdvancing] = useState(false);
+  const [prevAdvancing, setPrevAdvancing] = useState(false);
+  const [unansweredMissing, setUnansweredMissing] = useState<number[] | null>(null);
   const [startingCountdown, setStartingCountdown] = useState(false);
   const [advanceError, setAdvanceError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(Date.now());
   const transitionLockRef = useRef<string | null>(null);
   const advancingRef = useRef(false);
+  const prevAdvancingRef = useRef(false);
 
-  const [satQuestions, setSatQuestions] = useState(() =>
-    getActiveSatQuestions('sat_challenge').slice(0, TOTAL_SAT_QUESTIONS)
-  );
-  const effectiveTotalQuestions = Math.max(1, Math.min(TOTAL_SAT_QUESTIONS, satQuestions.length));
+  const [satQuestions, setSatQuestions] = useState(() => getActiveSatQuestions('sat_challenge'));
+  const effectiveTotalQuestions = Math.max(1, satQuestions.length);
   const safeQuestionIndex = Math.max(0, Math.min(effectiveTotalQuestions - 1, room.currentQuestionIndex));
   const isHost = room.hostPlayerId === session.playerId;
   const me = room.participants.find((p) => p.playerId === session.playerId);
@@ -78,7 +78,7 @@ export function SatMultiplayerGame({
 
   useEffect(() => {
     refreshQuestionBankFromServer('sat_challenge').then((qs) => {
-      setSatQuestions(qs.slice(0, TOTAL_SAT_QUESTIONS));
+      setSatQuestions(qs);
     });
   }, []);
 
@@ -87,7 +87,7 @@ export function SatMultiplayerGame({
     const unsub = satRoomService.subscribeRoom(room.roomCode, (updated) => {
       setRoom((prev) => reconcileSatRoom(prev, updated));
     });
-    const pollDelay = 3000 + Math.floor(Math.random() * 800);
+    const pollDelay = 3500 + Math.floor(Math.random() * 800);
     const poll = window.setInterval(async () => {
       const fresh = await satRoomService.getRoom(room.roomCode);
       if (!fresh) return;
@@ -116,18 +116,23 @@ export function SatMultiplayerGame({
     };
   }, [room.roomCode, session.playerId]);
 
-  // Synchronized tick every 250ms for countdown & question timer
+  // Synchronized tick every 250ms while the pre-match countdown screen is active
   useEffect(() => {
+    if (room.status !== 'countdown') return;
     const id = window.setInterval(() => setNowMs(Date.now()), 250);
     return () => window.clearInterval(id);
-  }, []);
+  }, [room.status]);
 
   // Reset local option choice and advance locks whenever question or status transitions
   useEffect(() => {
     setSelectedOption(null);
     advancingRef.current = false;
+    prevAdvancingRef.current = false;
     setAdvancing(false);
+    setPrevAdvancing(false);
     setAdvanceError(null);
+    setUnansweredMissing(null);
+    transitionLockRef.current = null;
   }, [room.currentQuestionIndex, room.status]);
 
   // Host transitions countdown -> playing automatically when countdown completes
@@ -142,7 +147,7 @@ export function SatMultiplayerGame({
     }
   }, [isHost, room.status, room.countdownEndsAt, room.roomCode, room.currentQuestionIndex, nowMs]);
 
-  // Host transitions playing -> question_review when all connected players submit or timer expires
+  // Host reveals question review only after all connected players submit (unlimited time per question)
   useEffect(() => {
     if (!isHost || room.status !== 'playing') return;
     const key = `review:${room.roomCode}:${safeQuestionIndex}`;
@@ -206,8 +211,8 @@ export function SatMultiplayerGame({
     }
   };
 
-  const computedBlue = computeTeamStanding('BLUE', room.participants, room.submissions);
-  const computedOrange = computeTeamStanding('ORANGE', room.participants, room.submissions);
+  const computedBlue = computeTeamStanding('BLUE', room.participants, room.submissions, effectiveTotalQuestions);
+  const computedOrange = computeTeamStanding('ORANGE', room.participants, room.submissions, effectiveTotalQuestions);
   const blueStanding = {
     ...computedBlue,
     normalizedScore: room.blueScore || computedBlue.normalizedScore,
@@ -255,7 +260,7 @@ export function SatMultiplayerGame({
             <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800">
               <p className="font-black text-cyan-300 uppercase text-[11px] mb-1">1. Synchronized Questions</p>
               <p className="text-slate-300">
-                Both teams receive the exact same 10 SAT questions simultaneously ({QUESTION_DURATION_SECONDS}s per stage).
+                Both teams receive the exact same {effectiveTotalQuestions} SAT questions simultaneously with unlimited time per question.
               </p>
             </div>
             <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800">
@@ -273,7 +278,7 @@ export function SatMultiplayerGame({
             <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800">
               <p className="font-black text-cyan-300 uppercase text-[11px] mb-1">4. Blind Submissions</p>
               <p className="text-slate-300">
-                Answers stay hidden until everyone submits or the timer expires—then both vehicles surge!
+                Answers stay hidden until everyone submits at their own pace—then both vehicles surge!
               </p>
             </div>
           </div>
@@ -327,10 +332,6 @@ export function SatMultiplayerGame({
       </div>
     );
   }
-
-  const secondsLeft = room.questionStartedAt
-    ? Math.max(0, room.questionDurationSeconds - Math.floor((nowMs - room.questionStartedAt) / 1000))
-    : room.questionDurationSeconds;
 
   const isReview = room.status === 'question_review';
   const currentSubs = room.submissions.filter((s) => s.questionId === currentQuestion.id);
@@ -439,33 +440,28 @@ export function SatMultiplayerGame({
               PLAYER: <span className="text-cyan-300">{session.studentName}</span>
             </span>
             <span className="hidden md:inline-block text-xs font-black uppercase text-slate-400">
-              {currentQuestion.levelCode} · Q{room.currentQuestionIndex + 1}/{TOTAL_SAT_QUESTIONS}
+              {currentQuestion.levelCode} · Q{safeQuestionIndex + 1}/{effectiveTotalQuestions}
             </span>
           </div>
 
           <div className="flex items-center gap-3">
             <div className="hidden sm:flex items-center gap-2">
               <span className="text-[10px] font-black uppercase text-slate-400">
-                STAGE {room.currentQuestionIndex + 1}/{TOTAL_SAT_QUESTIONS}
+                STAGE {safeQuestionIndex + 1}/{effectiveTotalQuestions}
               </span>
               <div className="w-28 h-2 bg-slate-800 rounded-full overflow-hidden">
                 <div
                   className="h-full bg-gradient-to-r from-blue-500 to-cyan-400 transition-all duration-500"
-                  style={{ width: `${((room.currentQuestionIndex + (isReview ? 1 : 0)) / TOTAL_SAT_QUESTIONS) * 100}%` }}
+                  style={{ width: `${((safeQuestionIndex + (isReview ? 1 : 0)) / effectiveTotalQuestions) * 100}%` }}
                 />
               </div>
             </div>
 
-            <div
-              className={`px-3 py-1 rounded-lg font-black text-xs tabular-nums flex items-center gap-1.5 border ${
-                secondsLeft <= 7 && !isReview
-                  ? 'bg-rose-500/20 border-rose-500/50 text-rose-300 animate-pulse'
-                  : 'bg-slate-900 border-slate-700 text-cyan-300'
-              }`}
-            >
-              <Clock size={13} />
-              <span>{isReview ? 'REVIEW' : `${secondsLeft}s`}</span>
-            </div>
+            {isReview && (
+              <div className="px-3 py-1 rounded-lg font-black text-xs tabular-nums flex items-center gap-1.5 border bg-slate-900 border-slate-700 text-cyan-300">
+                <span>REVIEW</span>
+              </div>
+            )}
 
             <button
               type="button"
@@ -524,10 +520,10 @@ export function SatMultiplayerGame({
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="px-2.5 py-1 rounded-md bg-violet-500/20 border border-violet-400/30 text-violet-300 text-[10px] font-black uppercase tracking-widest">
-                  Q{room.currentQuestionIndex + 1} · {currentQuestion.topicName}
+                  Q{safeQuestionIndex + 1}/{effectiveTotalQuestions} · {currentQuestion.topicName}
                 </span>
                 <span className="text-[11px] font-bold text-slate-400">
-                  +{POINTS_PER_CORRECT_ANSWER} pts
+                  +{currentQuestion.points ?? POINTS_PER_CORRECT_ANSWER} pts
                 </span>
               </div>
               <h3 className="text-lg sm:text-xl font-black text-white leading-snug">
@@ -601,78 +597,166 @@ export function SatMultiplayerGame({
                       ? 'Correct! Vehicle thrusters surged forward (+100 pts).'
                       : currentSubs[0]
                       ? `Round complete! Verified answer: ${currentSubs[0].correctOption}) ${currentSubs[0].correctText}. Keep racing!`
-                      : 'Time expired! Advancing to the next sector.'}
+                      : 'Round complete! Advancing to the next sector.'}
                   </span>
                 </div>
               )}
 
               {!isReview ? (
-                <button
-                  type="button"
-                  disabled={!selectedOption || Boolean(mySubmission) || submitting}
-                  onClick={() => handleSubmit()}
-                  className="w-full py-3.5 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:brightness-110 text-white font-black text-xs uppercase tracking-widest shadow-lg disabled:opacity-40 flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Send size={15} />
-                  <span>
-                    {mySubmission ? 'Submitted ✓' : submitting ? 'Locking Answer...' : 'Submit Answer'}
-                  </span>
-                </button>
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    disabled={!selectedOption || Boolean(mySubmission) || submitting}
+                    onClick={() => handleSubmit()}
+                    className="w-full py-3.5 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:brightness-110 text-white font-black text-xs uppercase tracking-widest shadow-lg disabled:opacity-40 flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Send size={15} />
+                    <span>
+                      {mySubmission ? 'Submitted ✓' : submitting ? 'Locking Answer...' : 'Submit Answer'}
+                    </span>
+                  </button>
+                  {isHost && safeQuestionIndex > 0 && (
+                    <button
+                      type="button"
+                      disabled={prevAdvancing}
+                      onClick={async () => {
+                        if (prevAdvancingRef.current || safeQuestionIndex <= 0) return;
+                        prevAdvancingRef.current = true;
+                        setPrevAdvancing(true);
+                        setAdvanceError(null);
+                        try {
+                          const prevRoom = await satRoomService.previousQuestion(
+                            room.roomCode,
+                            session.playerId,
+                            safeQuestionIndex
+                          );
+                          if (prevRoom) setRoom((p) => reconcileSatRoom(p, prevRoom));
+                        } catch (err) {
+                          setAdvanceError(
+                            err instanceof Error ? err.message : 'Unable to return to previous question.'
+                          );
+                        } finally {
+                          prevAdvancingRef.current = false;
+                          setPrevAdvancing(false);
+                        }
+                      }}
+                      className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-black text-[11px] uppercase tracking-widest disabled:opacity-50 flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowLeft size={14} />
+                      <span>{prevAdvancing ? 'Returning...' : 'Previous Question'}</span>
+                    </button>
+                  )}
+                </div>
               ) : isHost ? (
                 <div className="space-y-2">
                   {advanceError && (
                     <p className="text-center text-xs font-bold text-rose-400">{advanceError}</p>
                   )}
-                  <button
-                    type="button"
-                    disabled={advancing}
-                    onClick={async () => {
-                      if (advancingRef.current || room.status !== 'question_review') return;
-                      advancingRef.current = true;
-                      setAdvancing(true);
-                      setAdvanceError(null);
-                      const expectedIdx = safeQuestionIndex;
-                      try {
-                        const next = await satRoomService.advanceNextQuestionOrFinish(
-                          room.roomCode,
-                          expectedIdx
-                        );
-                        if (next) {
-                          setRoom((prev) => reconcileSatRoom(prev, next));
-                        } else {
-                          const fresh = await satRoomService.getRoom(room.roomCode);
+                  {unansweredMissing && unansweredMissing.length > 0 && (
+                    <div className="rounded-xl bg-amber-500/15 border border-amber-400/40 p-3 text-xs text-amber-200 space-y-1">
+                      <p className="font-black uppercase text-[11px] text-amber-300">
+                        Unanswered Questions Detected: {unansweredMissing.map((n) => `Q${n}`).join(', ')}
+                      </p>
+                      <p className="text-[11px]">
+                        Use Previous Question to let students complete missing questions, or click View Championship Results again to finalize anyway.
+                      </p>
+                    </div>
+                  )}
+                  <div className="flex gap-2">
+                    {safeQuestionIndex > 0 && (
+                      <button
+                        type="button"
+                        disabled={prevAdvancing || advancing}
+                        onClick={async () => {
+                          if (prevAdvancingRef.current || safeQuestionIndex <= 0) return;
+                          prevAdvancingRef.current = true;
+                          setPrevAdvancing(true);
+                          setAdvanceError(null);
+                          setUnansweredMissing(null);
+                          try {
+                            const prevRoom = await satRoomService.previousQuestion(
+                              room.roomCode,
+                              session.playerId,
+                              safeQuestionIndex
+                            );
+                            if (prevRoom) setRoom((p) => reconcileSatRoom(p, prevRoom));
+                          } catch (err) {
+                            setAdvanceError(
+                              err instanceof Error ? err.message : 'Unable to return to previous question.'
+                            );
+                          } finally {
+                            prevAdvancingRef.current = false;
+                            setPrevAdvancing(false);
+                          }
+                        }}
+                        className="px-4 py-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-black text-xs uppercase tracking-widest disabled:opacity-50 flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <ArrowLeft size={15} />
+                        <span>{prevAdvancing ? 'Returning...' : 'Previous'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={advancing || prevAdvancing}
+                      onClick={async () => {
+                        if (advancingRef.current || room.status !== 'question_review') return;
+                        const isFinalQuestion = safeQuestionIndex + 1 >= effectiveTotalQuestions;
+                        if (isFinalQuestion && unansweredMissing === null) {
+                          const missing = findUnansweredQuestionNumbers(room, satQuestions);
+                          if (missing.length > 0) {
+                            setUnansweredMissing(missing);
+                            return;
+                          }
+                        }
+                        advancingRef.current = true;
+                        setAdvancing(true);
+                        setAdvanceError(null);
+                        setUnansweredMissing(null);
+                        const expectedIdx = safeQuestionIndex;
+                        try {
+                          const next = await satRoomService.advanceNextQuestionOrFinish(
+                            room.roomCode,
+                            expectedIdx
+                          );
+                          if (next) {
+                            setRoom((prev) => reconcileSatRoom(prev, next));
+                          } else {
+                            const fresh = await satRoomService.getRoom(room.roomCode);
+                            if (fresh && (fresh.status !== 'question_review' || fresh.currentQuestionIndex !== expectedIdx)) {
+                              setRoom((prev) => reconcileSatRoom(prev, fresh));
+                            } else {
+                              advancingRef.current = false;
+                              setAdvancing(false);
+                              setAdvanceError('Could not load next question. Please try again.');
+                            }
+                          }
+                        } catch {
+                          const fresh = await satRoomService.getRoom(room.roomCode).catch(() => null);
                           if (fresh && (fresh.status !== 'question_review' || fresh.currentQuestionIndex !== expectedIdx)) {
                             setRoom((prev) => reconcileSatRoom(prev, fresh));
                           } else {
                             advancingRef.current = false;
                             setAdvancing(false);
-                            setAdvanceError('Could not load next question. Please try again.');
+                            setAdvanceError('Network delay advancing question. Click to retry.');
                           }
                         }
-                      } catch {
-                        const fresh = await satRoomService.getRoom(room.roomCode).catch(() => null);
-                        if (fresh && (fresh.status !== 'question_review' || fresh.currentQuestionIndex !== expectedIdx)) {
-                          setRoom((prev) => reconcileSatRoom(prev, fresh));
-                        } else {
-                          advancingRef.current = false;
-                          setAdvancing(false);
-                          setAdvanceError('Network delay advancing question. Click to retry.');
-                        }
-                      }
-                    }}
-                    className="w-full py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-widest shadow-lg disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <span>
-                      {advancing
-                        ? safeQuestionIndex + 1 < effectiveTotalQuestions
-                          ? 'Loading Next Question...'
-                          : 'Finalizing Results...'
-                        : safeQuestionIndex + 1 < effectiveTotalQuestions
-                        ? 'Launch Next Stage'
-                        : 'View Championship Results'}
-                    </span>
-                    <ArrowRight size={16} />
-                  </button>
+                      }}
+                      className="flex-1 py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-widest shadow-lg disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <span>
+                        {advancing
+                          ? safeQuestionIndex + 1 < effectiveTotalQuestions
+                            ? 'Loading Next Question...'
+                            : 'Finalizing Results...'
+                          : safeQuestionIndex + 1 < effectiveTotalQuestions
+                          ? 'Launch Next Stage'
+                          : unansweredMissing && unansweredMissing.length > 0
+                          ? 'Confirm & View Results'
+                          : 'View Championship Results'}
+                      </span>
+                      <ArrowRight size={16} />
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <p className="text-center text-xs font-bold uppercase tracking-widest text-cyan-300 animate-pulse">

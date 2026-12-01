@@ -75,6 +75,7 @@ export interface SatOption {
 
 export interface SatQuestion {
   id: number;
+  points?: number;
   levelCode: string;
   levelTitle: string;
   topicName: string;
@@ -141,6 +142,9 @@ export interface SatBattleRoom {
   blueScore: number;
   orangeScore: number;
   winnerTeam: SatTeamId | 'TIE' | null;
+  totalQuestions?: number;
+  assessmentName?: string;
+  stateVersion?: number;
   startedAt: number | null;
   finishedAt: number | null;
   updatedAt: number;

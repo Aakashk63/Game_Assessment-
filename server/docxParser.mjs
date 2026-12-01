@@ -157,6 +157,7 @@ export function parseQuestionsFromDocxBuffer(buffer) {
         question: current.question,
         options: current.options.slice(0, 4),
         themeAccent: ACCENT_PALETTE[idx % ACCENT_PALETTE.length],
+        points: current.points || 100,
         answerLetter,
         explanation: current.explanation || `Correct option is ${answerLetter}.`,
       });
@@ -166,6 +167,7 @@ export function parseQuestionsFromDocxBuffer(buffer) {
 
   const optRe = /^\(?([A-Da-d])\)?[\).:\-]\s*(.+)$/;
   const ansRe = /^(?:answer|ans|correct(?:\s+answer)?|key)\s*[:\-]\s*\(?([A-Da-d])\)?(?:\b.*)?$/i;
+  const marksRe = /^(?:marks?|points?|pts|score)\s*[:\-]\s*(\d+)\b/i;
   const expRe = /^(?:explanation|reason|hint)\s*[:\-]\s*(.+)$/i;
   const topicRe = /^(?:topic|subject|category)\s*[:\-]\s*(.+)$/i;
   const qStartRe = /^(?:q(?:uestion)?\s*\d+[\).:\-\s]+|\d+[\).:\-]\s+)(.+)$/i;
@@ -184,6 +186,12 @@ export function parseQuestionsFromDocxBuffer(buffer) {
     const ansMatch = line.match(ansRe);
     if (ansMatch && current) {
       current.answerLetter = ansMatch[1].toUpperCase();
+      continue;
+    }
+
+    const marksMatch = line.match(marksRe);
+    if (marksMatch && current) {
+      current.points = Math.max(1, Number(marksMatch[1]) || 100);
       continue;
     }
 
@@ -212,6 +220,7 @@ export function parseQuestionsFromDocxBuffer(buffer) {
         answerLetter: null,
         explanation: '',
         topic: '',
+        points: 100,
       };
       continue;
     }
@@ -225,6 +234,7 @@ export function parseQuestionsFromDocxBuffer(buffer) {
         answerLetter: null,
         explanation: '',
         topic: '',
+        points: 100,
       };
     } else if (current.options.length === 0) {
       current.question = `${current.question} ${line}`.trim();

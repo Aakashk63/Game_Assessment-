@@ -30,6 +30,8 @@ import {
   computeAllPlayerStandings,
   computeTeamStanding,
   determineWinningTeam,
+  findUnansweredQuestionNumbers,
+  isQuestionRoundComplete,
   reconcileSatRoom,
 } from '../src/engine/satMultiplayerEngine.ts';
 import {
@@ -577,7 +579,7 @@ test('Load-balanced batch queue delivers all 27 users across 15 teams without dr
   }
 });
 
-test('reconcileSatRoom enforces ACID monotonicity (no Q11, no finished rollback, no stale overwrite)', () => {
+test('reconcileSatRoom enforces ACID monotonicity and dynamic question counts (10/15/20 + Previous Question)', () => {
   const baseRoom: SatBattleRoom = {
     roomCode: '777888',
     hostPlayerId: 'p1',
@@ -610,16 +612,72 @@ test('reconcileSatRoom enforces ACID monotonicity (no Q11, no finished rollback,
   assert.equal(reconciled1.status, 'finished');
   assert.equal(reconciled1.winnerTeam, 'BLUE');
 
-  // Clamps any out-of-range Q11 (index 10) incoming value back to Q10 (index 9)
+  // Clamps any out-of-range Q11 (index 10) when totalQuestions is 10
   const q11Leak: SatBattleRoom = {
     ...baseRoom,
+    totalQuestions: 10,
     status: 'playing',
     currentQuestionIndex: 10,
     updatedAt: 2500,
   };
-  const activeBase: SatBattleRoom = { ...staleReview, currentQuestionIndex: 9 };
+  const activeBase: SatBattleRoom = { ...staleReview, totalQuestions: 10, currentQuestionIndex: 9 };
   const clamped = reconcileSatRoom(activeBase, q11Leak);
   assert.equal(clamped.currentQuestionIndex, 9);
+
+  // Supports 15- and 20-question assessments dynamically & creator Previous Question via stateVersion
+  const fifteenActive: SatBattleRoom = {
+    ...staleReview,
+    totalQuestions: 15,
+    currentQuestionIndex: 9,
+    stateVersion: 12,
+  };
+  const q11Valid = reconcileSatRoom(fifteenActive, {
+    ...fifteenActive,
+    currentQuestionIndex: 10,
+    status: 'playing',
+    stateVersion: 13,
+  });
+  assert.equal(q11Valid.currentQuestionIndex, 10, 'Q11 must be allowed when totalQuestions=15');
+
+  const q15Valid = reconcileSatRoom(q11Valid, {
+    ...q11Valid,
+    currentQuestionIndex: 14,
+    stateVersion: 20,
+  });
+  assert.equal(q15Valid.currentQuestionIndex, 14);
+  const q16Blocked = reconcileSatRoom(q15Valid, {
+    ...q15Valid,
+    currentQuestionIndex: 15,
+    stateVersion: 21,
+  });
+  assert.equal(q16Blocked.currentQuestionIndex, 14, 'Q16 must never appear for a 15-question assessment');
+
+  // Creator Previous Question bumps stateVersion while moving index backward
+  const creatorPrev = reconcileSatRoom(q15Valid, {
+    ...q15Valid,
+    currentQuestionIndex: 13,
+    status: 'playing',
+    stateVersion: 21,
+  });
+  assert.equal(creatorPrev.currentQuestionIndex, 13);
+
+  // Stale lower-version event cannot roll back creator's move
+  const staleLowerVer = reconcileSatRoom(creatorPrev, { ...q15Valid, stateVersion: 19 });
+  assert.equal(staleLowerVer.currentQuestionIndex, 13);
+
+  // Unanswered question detection returns missing question numbers cleanly
+  const roomWithGaps: SatBattleRoom = {
+    ...fifteenActive,
+    participants: [
+      { playerId: 'p1', studentName: 'A', characterId: 'nova', teamId: 'BLUE', isHost: true, isReady: true, connected: true, joinedAt: 1, lastSeenAt: 1 },
+    ],
+    submissions: [
+      { playerId: 'p1', studentName: 'A', teamId: 'BLUE', questionId: 1, selectedOption: 'B', selectedText: '', isCorrect: true, correctOption: 'B', correctText: '', pointsAwarded: 150, submittedAt: 2, responseTimeMs: 500 },
+      { playerId: 'p1', studentName: 'A', teamId: 'BLUE', questionId: 3, selectedOption: 'C', selectedText: '', isCorrect: true, correctOption: 'C', correctText: '', pointsAwarded: 150, submittedAt: 3, responseTimeMs: 500 },
+    ],
+  };
+  const missing = findUnansweredQuestionNumbers(roomWithGaps, [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }]);
+  assert.deepEqual(missing, [2, 4]);
 });
 
 test('Team scores stay independent and rapid/concurrent Next Question clicks advance by exactly +1', async () => {
@@ -760,47 +818,61 @@ test('Team scores stay independent and rapid/concurrent Next Question clicks adv
   }
 });
 
-test('reconcileSatRoom enforces ACID monotonicity (no Q11, no finished rollback, no stale overwrite)', () => {
-  const baseRoom: SatBattleRoom = {
-    roomCode: '777888',
+test('Supports 20-question dynamic scoring with variable per-question marks', () => {
+  const parts: SatParticipant[] = [
+    { playerId: 'p1', studentName: 'Alice', characterId: 'nova', teamId: 'BLUE', isHost: true, isReady: true, connected: true, joinedAt: 1, lastSeenAt: 1 },
+    { playerId: 'p2', studentName: 'Bob', characterId: 'kael', teamId: 'ORANGE', isHost: false, isReady: true, connected: true, joinedAt: 2, lastSeenAt: 2 },
+  ];
+  const subs: SatRoomSubmission[] = [
+    { playerId: 'p1', studentName: 'Alice', teamId: 'BLUE', questionId: 1, selectedOption: 'A', selectedText: 'Ans', isCorrect: true, correctOption: 'A', correctText: 'Ans', pointsAwarded: 200, submittedAt: 10, responseTimeMs: 400 },
+    { playerId: 'p2', studentName: 'Bob', teamId: 'ORANGE', questionId: 1, selectedOption: 'B', selectedText: 'Wrong', isCorrect: false, correctOption: 'A', correctText: 'Ans', pointsAwarded: 0, submittedAt: 12, responseTimeMs: 600 },
+  ];
+  const blue = computeTeamStanding('BLUE', parts, subs, 20);
+  const orange = computeTeamStanding('ORANGE', parts, subs, 20);
+  assert.equal(blue.normalizedScore, 200);
+  assert.equal(orange.normalizedScore, 0);
+  assert.equal(blue.energyPercent, 10);
+
+  const twentyRoom: SatBattleRoom = {
+    roomCode: '777889',
     hostPlayerId: 'p1',
-    status: 'finished',
-    currentQuestionIndex: 9,
+    status: 'playing',
+    totalQuestions: 20,
+    currentQuestionIndex: 18,
+    stateVersion: 25,
     questionStartedAt: 1000,
     questionDurationSeconds: 30,
     countdownEndsAt: null,
-    participants: [],
-    submissions: [],
-    blueEnergy: 80,
-    orangeEnergy: 60,
-    blueScore: 800,
-    orangeScore: 600,
-    winnerTeam: 'BLUE',
+    participants: parts,
+    submissions: subs,
+    blueEnergy: 10,
+    orangeEnergy: 0,
+    blueScore: 200,
+    orangeScore: 0,
+    winnerTeam: null,
     startedAt: 500,
-    finishedAt: 2000,
+    finishedAt: null,
     updatedAt: 2000,
   };
+  const q20 = reconcileSatRoom(twentyRoom, { ...twentyRoom, currentQuestionIndex: 19, stateVersion: 26 });
+  assert.equal(q20.currentQuestionIndex, 19);
+  const q21Blocked = reconcileSatRoom(q20, { ...q20, currentQuestionIndex: 20, stateVersion: 27 });
+  assert.equal(q21Blocked.currentQuestionIndex, 19);
 
-  // Delayed out-of-order Q10 review event must NOT revert finished match
-  const staleReview: SatBattleRoom = {
-    ...baseRoom,
-    status: 'question_review',
-    winnerTeam: null,
-    finishedAt: null,
-    updatedAt: 1900,
+  // Unlimited time per question: never times out even 10 hours later until all connected players submit
+  const untimedWaitRoom: SatBattleRoom = {
+    ...twentyRoom,
+    currentQuestionIndex: 0,
+    submissions: [subs[0]],
   };
-  const reconciled1 = reconcileSatRoom(baseRoom, staleReview);
-  assert.equal(reconciled1.status, 'finished');
-  assert.equal(reconciled1.winnerTeam, 'BLUE');
-
-  // Clamps any out-of-range Q11 (index 10) incoming value back to Q10 (index 9)
-  const q11Leak: SatBattleRoom = {
-    ...baseRoom,
-    status: 'playing',
-    currentQuestionIndex: 10,
-    updatedAt: 2500,
-  };
-  const activeBase: SatBattleRoom = { ...staleReview, currentQuestionIndex: 9 };
-  const clamped = reconcileSatRoom(activeBase, q11Leak);
-  assert.equal(clamped.currentQuestionIndex, 9);
+  assert.equal(
+    isQuestionRoundComplete(untimedWaitRoom, untimedWaitRoom.questionStartedAt! + 36_000_000, 1),
+    false,
+    'Question must not expire due to elapsed time'
+  );
+  assert.equal(
+    isQuestionRoundComplete({ ...untimedWaitRoom, submissions: subs }, untimedWaitRoom.questionStartedAt! + 36_000_000, 1),
+    true,
+    'Round completes only when every connected student submits'
+  );
 });

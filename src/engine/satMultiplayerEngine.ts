@@ -83,18 +83,21 @@ export function balanceTeams(participants: SatParticipant[]): SatParticipant[] {
 export function computeTeamStanding(
   teamId: SatTeamId,
   participants: SatParticipant[],
-  submissions: SatRoomSubmission[]
+  submissions: SatRoomSubmission[],
+  totalQuestions: number = TOTAL_SAT_QUESTIONS
 ): SatTeamStanding {
   const members = participants.filter((p) => p.teamId === teamId);
   const memberCount = Math.max(1, members.length);
   const teamSubs = submissions.filter((s) => s.teamId === teamId);
   const correctCount = teamSubs.filter((s) => s.isCorrect).length;
   const incorrectCount = teamSubs.length - correctCount;
-  const rawPoints = correctCount * POINTS_PER_CORRECT_ANSWER;
+  const rawPoints = teamSubs.reduce(
+    (sum, s) => sum + (Number.isFinite(s.pointsAwarded) ? s.pointsAwarded : s.isCorrect ? POINTS_PER_CORRECT_ANSWER : 0),
+    0
+  );
 
-  // Normalized score per question: each member contributes (100 / memberCount) on a correct answer
-  const normalizedScore = Math.round((correctCount / memberCount) * POINTS_PER_CORRECT_ANSWER);
-  const maxNormalized = TOTAL_SAT_QUESTIONS * POINTS_PER_CORRECT_ANSWER;
+  const normalizedScore = Math.round(rawPoints / memberCount);
+  const maxNormalized = Math.max(1, totalQuestions) * POINTS_PER_CORRECT_ANSWER;
   const energyPercent = Math.min(100, Math.round((normalizedScore / maxNormalized) * 100));
 
   const accuracyPercent =
@@ -127,7 +130,10 @@ export function computeAllPlayerStandings(
       const playerSubs = submissions.filter((s) => s.playerId === p.playerId);
       const correctCount = playerSubs.filter((s) => s.isCorrect).length;
       const incorrectCount = playerSubs.length - correctCount;
-      const totalScore = correctCount * POINTS_PER_CORRECT_ANSWER;
+      const totalScore = playerSubs.reduce(
+        (sum, s) => sum + (Number.isFinite(s.pointsAwarded) ? s.pointsAwarded : s.isCorrect ? POINTS_PER_CORRECT_ANSWER : 0),
+        0
+      );
       const accuracyPercent =
         playerSubs.length > 0 ? Math.round((correctCount / playerSubs.length) * 100) : 0;
       const avgResponseMs =
@@ -176,12 +182,18 @@ const STATUS_ORDER: Record<SatBattleRoom['status'], number> = {
 
 /**
  * Monotonic state reconciliation across Supabase Realtime and fallback polls.
- * Guarantees completed matches and higher question indices never roll back due to out-of-order events.
+ * Supports dynamic question counts (10, 15, 20, 30+), creator-authorized Previous Question
+ * navigation (via monotonic stateVersion), and immutable completed state.
  */
 export function reconcileSatRoom(current: SatBattleRoom, incoming: SatBattleRoom): SatBattleRoom {
+  const effectiveTotal = Math.max(
+    1,
+    incoming.totalQuestions ?? current.totalQuestions ?? TOTAL_SAT_QUESTIONS
+  );
   const safeIncoming: SatBattleRoom = {
     ...incoming,
-    currentQuestionIndex: Math.max(0, Math.min(TOTAL_SAT_QUESTIONS - 1, incoming.currentQuestionIndex)),
+    totalQuestions: effectiveTotal,
+    currentQuestionIndex: Math.max(0, Math.min(effectiveTotal - 1, incoming.currentQuestionIndex)),
   };
 
   if (current.roomCode !== safeIncoming.roomCode) return safeIncoming;
@@ -194,26 +206,33 @@ export function reconcileSatRoom(current: SatBattleRoom, incoming: SatBattleRoom
     return safeIncoming;
   }
 
-  // Never allow question index to regress after match start
+  // Monotonic DB stateVersion cleanly orders all commits including creator Previous Question moves
+  const curVer = current.stateVersion ?? 0;
+  const incVer = safeIncoming.stateVersion ?? 0;
+  if (curVer > 0 && incVer > 0) {
+    if (incVer < curVer) return current;
+    if (incVer > curVer) return safeIncoming;
+  }
+
+  // Fallback monotonic rules when stateVersion is unavailable (offline/local)
   if (safeIncoming.currentQuestionIndex < current.currentQuestionIndex) {
-    return current;
+    return safeIncoming.updatedAt > current.updatedAt ? safeIncoming : current;
   }
   if (safeIncoming.currentQuestionIndex > current.currentQuestionIndex) {
     return safeIncoming;
   }
 
-  // At the same question index, preserve monotonic phase order (e.g., playing -> question_review)
   const curOrder = STATUS_ORDER[current.status] ?? 0;
   const incOrder = STATUS_ORDER[safeIncoming.status] ?? 0;
   if (
     (current.status === 'playing' || current.status === 'question_review') &&
     (safeIncoming.status === 'playing' || safeIncoming.status === 'question_review') &&
-    incOrder < curOrder
+    incOrder < curOrder &&
+    safeIncoming.updatedAt <= current.updatedAt
   ) {
     return current;
   }
 
-  // At same index & phase, prefer the snapshot with more committed submissions or newer updatedAt
   if (safeIncoming.submissions.length < current.submissions.length) {
     return current;
   }
@@ -227,9 +246,29 @@ export function reconcileSatRoom(current: SatBattleRoom, incoming: SatBattleRoom
   return safeIncoming;
 }
 
+/**
+ * Returns 1-based question numbers that any connected participant has not answered yet.
+ */
+export function findUnansweredQuestionNumbers(
+  room: SatBattleRoom,
+  questions: readonly { id: number }[]
+): number[] {
+  const connectedIds = room.participants.filter((p) => p.connected).map((p) => p.playerId);
+  if (connectedIds.length === 0) return [];
+  const missing: number[] = [];
+  for (let i = 0; i < questions.length; i++) {
+    const qId = questions[i].id;
+    const allDone = connectedIds.every((pid) =>
+      room.submissions.some((s) => s.playerId === pid && s.questionId === qId)
+    );
+    if (!allDone) missing.push(i + 1);
+  }
+  return missing;
+}
+
 export function isQuestionRoundComplete(
   room: SatBattleRoom,
-  nowMs = Date.now(),
+  _nowMs = Date.now(),
   activeQuestionId?: number
 ): boolean {
   const qId = activeQuestionId ?? SAT_QUESTIONS[room.currentQuestionIndex]?.id;
@@ -240,10 +279,6 @@ export function isQuestionRoundComplete(
       room.submissions.some((s) => s.playerId === pid && s.questionId === qId)
     );
     if (allSubmitted) return true;
-  }
-  if (room.questionStartedAt) {
-    const elapsedSec = (nowMs - room.questionStartedAt) / 1000;
-    if (elapsedSec >= room.questionDurationSeconds) return true;
   }
   return false;
 }

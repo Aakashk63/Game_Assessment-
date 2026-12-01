@@ -162,10 +162,13 @@ async function loadUnifiedStore() {
   const sb = getSupabaseConfig();
   if (!sb) return loadLocalStore();
 
-  const [scoreRows, ansRows, bankRows] = await Promise.all([
+  const [scoreRows, ansRows, bankRows, roomRows] = await Promise.all([
     sbFetch('game_scores?select=*&order=recorded_at.desc&limit=2000'),
     sbFetch('game_question_answers?select=*&order=submitted_at.desc&limit=5000'),
     sbFetch('custom_question_banks?select=*'),
+    sbFetch(
+      'sat_battle_rooms?select=room_code,status,current_question_index,total_questions,assessment_name,participants,submissions,started_at,finished_at,updated_at&order=updated_at.desc&limit=60'
+    ).catch(() => []),
   ]);
 
   const customQuestions = { sat_challenge: null, bird_strike: null };
@@ -180,9 +183,66 @@ async function loadUnifiedStore() {
     }
   }
 
+  const defaultBank = customQuestions.sat_challenge;
+  const liveAssessments = [];
+  for (const r of roomRows || []) {
+    const parts = Array.isArray(r.participants) ? r.participants : [];
+    const subs = Array.isArray(r.submissions) ? r.submissions : [];
+    const qIdx = Number(r.current_question_index ?? 0);
+    const totalQ = Math.max(1, Number(r.total_questions ?? defaultBank?.questions?.length ?? 10));
+    const activeQId = defaultBank?.questions?.[qIdx]?.id ?? qIdx + 1;
+    const statusStr = String(r.status || 'lobby');
+    const startedAt = r.started_at ? new Date(r.started_at).getTime() : null;
+    const finishedAt = r.finished_at ? new Date(r.finished_at).getTime() : null;
+    const updatedAt = r.updated_at ? new Date(r.updated_at).getTime() : Date.now();
+    const roomCode = String(r.room_code);
+    const assessmentName = String(r.assessment_name || defaultBank?.fileName || 'SAT Challenge Arena');
+
+    for (const p of parts) {
+      const pid = String(p.playerId || '');
+      const pSubs = subs.filter((s) => String(s.playerId) === pid);
+      const uniqueAnswered = new Set(pSubs.map((s) => String(s.questionId))).size;
+      const correctCount = pSubs.filter((s) => Boolean(s.isCorrect)).length;
+      const currentScore = pSubs.reduce(
+        (acc, s) => acc + Number(s.pointsAwarded ?? (s.isCorrect ? 100 : 0)),
+        0
+      );
+      const answeredCurrent = pSubs.some((s) => Number(s.questionId) === activeQId);
+      liveAssessments.push({
+        key: `${roomCode}:${pid}`,
+        roomCode,
+        playerId: pid,
+        studentName: String(p.studentName || 'Student'),
+        teamId: p.teamId || 'BLUE',
+        assessmentName,
+        status: statusStr,
+        startedAt: startedAt ?? (p.joinedAt ? Number(p.joinedAt) : null),
+        finishedAt,
+        currentQuestionNumber: Math.min(totalQ, qIdx + 1),
+        totalQuestions: totalQ,
+        answeredCount: uniqueAnswered,
+        remainingCount: Math.max(0, totalQ - uniqueAnswered),
+        currentScore,
+        maxMarks: totalQ * 100,
+        correctCount,
+        incorrectCount: Math.max(0, pSubs.length - correctCount),
+        submissionStatus:
+          statusStr === 'finished'
+            ? 'Completed'
+            : statusStr === 'lobby' || statusStr === 'instructions'
+            ? 'Lobby'
+            : answeredCurrent
+            ? 'Submitted Current'
+            : 'Answering',
+        updatedAt,
+      });
+    }
+  }
+
   return {
     scores: (scoreRows || []).map(mapDbScore),
     answers: (ansRows || []).map(mapDbAnswer),
+    liveAssessments,
     customQuestions,
   };
 }
@@ -603,6 +663,7 @@ export async function handleApiRequest(req, res) {
         scores: [...store.scores].sort((a, b) => b.recordedAt - a.recordedAt),
         answers: [...store.answers].sort((a, b) => b.submittedAt - a.submittedAt),
         topByGame,
+        liveAssessments: store.liveAssessments ?? [],
         customQuestions: {
           sat_challenge: store.customQuestions.sat_challenge
             ? {

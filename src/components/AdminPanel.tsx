@@ -368,6 +368,106 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
               })}
             </div>
 
+            {/* Live Assessment Progress (Real-Time) */}
+            <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-black uppercase tracking-wider flex items-center gap-2">
+                  <Users size={16} className="text-emerald-400" /> Live Assessment Monitoring
+                </h2>
+                <span className="text-xs text-slate-400">
+                  {(overview?.liveAssessments ?? []).length} Active / Recent Students
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-slate-400 uppercase text-[10px] tracking-wider">
+                      <th className="py-2 pr-3">Student</th>
+                      <th className="py-2 pr-3">Room / Team</th>
+                      <th className="py-2 pr-3">Assessment</th>
+                      <th className="py-2 pr-3">Progress</th>
+                      <th className="py-2 pr-3">Correct / Wrong</th>
+                      <th className="py-2 pr-3">Score / Marks</th>
+                      <th className="py-2 pr-3">Status</th>
+                      <th className="py-2">Timestamps</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(overview?.liveAssessments ?? []).length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="py-6 text-center text-slate-500">
+                          No active or completed multiplayer assessment sessions yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      (overview?.liveAssessments ?? []).slice(0, 60).map((la) => (
+                        <tr key={la.key} className="border-b border-slate-800/60 hover:bg-slate-800/30">
+                          <td className="py-2 pr-3">
+                            <p className="font-bold text-white">{la.studentName}</p>
+                            <p className="text-[10px] text-slate-500 font-mono truncate max-w-[130px]">
+                              {la.playerId}
+                            </p>
+                          </td>
+                          <td className="py-2 pr-3">
+                            <span className="font-mono text-cyan-300 font-bold">#{la.roomCode}</span>
+                            <span
+                              className={`ml-1.5 px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
+                                la.teamId === 'BLUE'
+                                  ? 'bg-blue-500/20 text-blue-300'
+                                  : 'bg-orange-500/20 text-orange-300'
+                              }`}
+                            >
+                              {la.teamId}
+                            </span>
+                          </td>
+                          <td className="py-2 pr-3 text-slate-300 max-w-[160px] truncate">
+                            {la.assessmentName}
+                          </td>
+                          <td className="py-2 pr-3">
+                            <span className="font-black text-white">
+                              Q{la.currentQuestionNumber}/{la.totalQuestions}
+                            </span>
+                            <p className="text-[10px] text-slate-400">
+                              {la.answeredCount} answered · {la.remainingCount} left
+                            </p>
+                          </td>
+                          <td className="py-2 pr-3">
+                            <span className="text-emerald-300 font-bold">{la.correctCount} ✓</span>
+                            <span className="text-slate-500 mx-1">/</span>
+                            <span className="text-rose-300 font-bold">{la.incorrectCount} ✗</span>
+                          </td>
+                          <td className="py-2 pr-3 font-black text-amber-300">
+                            {la.currentScore} / {la.maxMarks}
+                          </td>
+                          <td className="py-2 pr-3">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                                la.status === 'finished'
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : la.submissionStatus === 'Submitted Current'
+                                  ? 'bg-cyan-500/20 text-cyan-300'
+                                  : 'bg-amber-500/20 text-amber-300'
+                              }`}
+                            >
+                              {la.status === 'finished' ? 'Completed' : la.submissionStatus}
+                            </span>
+                          </td>
+                          <td className="py-2 text-[10px] text-slate-400 whitespace-nowrap">
+                            <div>Start: {la.startedAt ? new Date(la.startedAt).toLocaleTimeString() : '—'}</div>
+                            {la.finishedAt && (
+                              <div className="text-emerald-300">
+                                Done: {new Date(la.finishedAt).toLocaleTimeString()}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
             {/* Member Overall Leaderboard */}
             <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">

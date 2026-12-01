@@ -17,9 +17,12 @@ import { CHARACTERS } from '../data/characters';
 import {
   canStartMultiplayerBattle,
   POINTS_PER_CORRECT_ANSWER,
-  QUESTION_DURATION_SECONDS,
   TEAM_CONFIG,
 } from '../engine/satMultiplayerEngine';
+import {
+  getActiveSatQuestions,
+  refreshQuestionBankFromServer,
+} from '../services/questionBankService';
 import { satRoomService } from '../services/satRoomService';
 import { CharacterId, PlayerSession, SatBattleRoom, SatTeamId } from '../types/game';
 
@@ -41,8 +44,19 @@ export function SatMultiplayerLobby({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [activeQuestionCount, setActiveQuestionCount] = useState(
+    () => getActiveSatQuestions('sat_challenge').length
+  );
 
   const characterId: CharacterId = session.characterId ?? 'nova';
+
+  useEffect(() => {
+    refreshQuestionBankFromServer('sat_challenge')
+      .then((qs) => {
+        if (qs.length > 0) setActiveQuestionCount(qs.length);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!room?.roomCode) return;
@@ -76,6 +90,8 @@ export function SatMultiplayerLobby({
     setLoading(true);
     setError(null);
     try {
+      const qs = await refreshQuestionBankFromServer('sat_challenge').catch(() => null);
+      if (qs && qs.length > 0) setActiveQuestionCount(qs.length);
       const created = await satRoomService.createRoom(
         session.playerId,
         session.studentName,
@@ -98,12 +114,16 @@ export function SatMultiplayerLobby({
     setLoading(true);
     setError(null);
     try {
-      const joined = await satRoomService.joinRoom(
-        cleaned,
-        session.playerId,
-        session.studentName,
-        characterId
-      );
+      const [qs, joined] = await Promise.all([
+        refreshQuestionBankFromServer('sat_challenge').catch(() => null),
+        satRoomService.joinRoom(
+          cleaned,
+          session.playerId,
+          session.studentName,
+          characterId
+        ),
+      ]);
+      if (qs && qs.length > 0) setActiveQuestionCount(qs.length);
       setRoom(joined);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to join room.');
@@ -141,7 +161,7 @@ export function SatMultiplayerLobby({
               </h2>
               <p className="text-slate-400 text-xs sm:text-sm max-w-xl mx-auto">
                 Compete in <span className="text-blue-400 font-bold">Cyber Rangers</span> vs{' '}
-                <span className="text-orange-400 font-bold">Nova Guardians</span>. Every student answers all 10 SAT challenges independently!
+                <span className="text-orange-400 font-bold">Nova Guardians</span>. Every student answers all {activeQuestionCount} SAT challenges independently!
               </p>
             </div>
 
@@ -207,7 +227,7 @@ export function SatMultiplayerLobby({
                 <strong className="text-white">Fair Scoring:</strong> +{POINTS_PER_CORRECT_ANSWER} pts per correct answer · Team energy normalized by team size
               </span>
               <span>
-                <strong className="text-cyan-300">Timer:</strong> {QUESTION_DURATION_SECONDS}s per synchronized stage
+                <strong className="text-cyan-300">Pace:</strong> Unlimited time per question
               </span>
             </div>
           </div>
