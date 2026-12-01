@@ -63,6 +63,7 @@ export function SatTeamResults({
       : 60;
 
   useEffect(() => {
+    if (session.status === 'completed') return;
     const myCorrect = mySubmissions.filter((s) => s.isCorrect).length;
     const myTotal = totalQuestionsCount;
     const myPoints = mySubmissions.reduce((sum, s) => sum + (s.pointsAwarded || 0), 0);

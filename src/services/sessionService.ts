@@ -283,11 +283,12 @@ export function finishPlayerSession(
 
 export function recordQuestionResponse(response: SatQuestionResponse) {
   const storage = getStorage();
+  let duplicate = false;
   if (storage) {
     try {
       const raw = storage.getItem(SAT_RESPONSES_KEY);
       const list: SatQuestionResponse[] = raw ? (JSON.parse(raw) as SatQuestionResponse[]) : [];
-      const duplicate = list.some(
+      duplicate = list.some(
         (r) => r.sessionId === response.sessionId && r.questionId === response.questionId
       );
       if (!duplicate) {
@@ -299,7 +300,7 @@ export function recordQuestionResponse(response: SatQuestionResponse) {
     }
   }
 
-  if (supabase) {
+  if (supabase && !duplicate) {
     supabase
       .from('question_responses')
       .insert({
@@ -315,11 +316,12 @@ export function recordQuestionResponse(response: SatQuestionResponse) {
 
 export function recordAssessmentResult(result: SatAssessmentResult) {
   const storage = getStorage();
+  let exists = false;
   if (storage) {
     try {
       const raw = storage.getItem(SAT_RESULTS_KEY);
       const list: SatAssessmentResult[] = raw ? (JSON.parse(raw) as SatAssessmentResult[]) : [];
-      const exists = list.some((r) => r.sessionId === result.sessionId);
+      exists = list.some((r) => r.sessionId === result.sessionId);
       if (!exists) {
         list.unshift(result);
         storage.setItem(SAT_RESULTS_KEY, JSON.stringify(list.slice(0, 100)));
@@ -329,7 +331,7 @@ export function recordAssessmentResult(result: SatAssessmentResult) {
     }
   }
 
-  if (supabase) {
+  if (supabase && !exists) {
     supabase
       .from('assessment_results')
       .insert({
