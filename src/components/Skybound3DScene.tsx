@@ -1133,7 +1133,7 @@ export function Skybound3DScene({
       composer?.dispose();
       renderer.dispose();
     };
-  }, [biome, levelNumber, blueCharKey, orangeCharKey]);
+  }, [biome, blueCharKey, orangeCharKey]);
 
   if (webglFailed) {
     return (

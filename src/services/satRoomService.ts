@@ -104,6 +104,7 @@ interface SharedSatChannelEntry {
   channel: ReturnType<NonNullable<typeof supabase>['channel']>;
   listeners: Set<SatRoomListener>;
   subscribed: boolean;
+  cleanupTimer?: ReturnType<typeof setTimeout>;
 }
 const sharedSatChannels = new Map<string, SharedSatChannelEntry>();
 
@@ -845,6 +846,10 @@ export const satRoomService = {
     if (supabase && clean.length === 6) {
       const sb = supabase;
       let entry = sharedSatChannels.get(clean);
+      if (entry?.cleanupTimer) {
+        clearTimeout(entry.cleanupTimer);
+        entry.cleanupTimer = undefined;
+      }
       if (!entry) {
         const listeners = new Set<SatRoomListener>();
         const channel = sb
@@ -888,9 +893,14 @@ export const satRoomService = {
         const current = sharedSatChannels.get(clean);
         if (!current) return;
         current.listeners.delete(onUpdate);
-        if (current.listeners.size === 0) {
-          sharedSatChannels.delete(clean);
-          void sb.removeChannel(current.channel);
+        if (current.listeners.size === 0 && !current.cleanupTimer) {
+          current.cleanupTimer = setTimeout(() => {
+            const latest = sharedSatChannels.get(clean);
+            if (latest && latest.listeners.size === 0) {
+              sharedSatChannels.delete(clean);
+              void sb.removeChannel(latest.channel);
+            }
+          }, 2000);
         }
       };
     }
