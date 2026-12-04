@@ -94,6 +94,33 @@ export function getStudentInitials(name: string): string {
   return (alnum.slice(0, 2) || 'ST').toUpperCase();
 }
 
+/**
+ * Formats raw .docx filenames like "SAT_Set_B_Reference_Format.docx" into clean readable titles.
+ */
+export function formatAssessmentTitle(rawName: string): string {
+  const clean = String(rawName ?? '').trim();
+  if (!clean) return 'SAT Challenge Arena';
+  return clean
+    .replace(/\.docx?$/i, '')
+    .replace(/[_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Condenses long generated player IDs (e.g. "player-1796380842788-7x9k") into a short readable tag.
+ */
+export function formatShortPlayerId(playerId: string): string {
+  const clean = String(playerId ?? '').trim();
+  if (!clean) return 'ID —';
+  const parts = clean.split('-').filter(Boolean);
+  const tail = parts[parts.length - 1] ?? clean;
+  if (tail.length >= 4 && tail.length <= 10 && parts.length > 1) {
+    return `ID · ${tail.slice(0, 6).toUpperCase()}`;
+  }
+  return `ID · ${clean.slice(-6).toUpperCase()}`;
+}
+
 export function buildLeaderboardSummary(
   scores: AdminScoreEntry[],
   answers: AdminAnswerEntry[],

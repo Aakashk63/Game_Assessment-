@@ -24,6 +24,8 @@ import {
 import { SAT_QUESTIONS } from '../src/data/satQuestions.ts';
 import {
   buildLeaderboardSummary,
+  formatAssessmentTitle,
+  formatShortPlayerId,
   getStudentInitials,
   toLocalDateKey,
 } from '../src/engine/adminLeaderboardEngine.ts';
@@ -1023,6 +1025,8 @@ test('adminLeaderboardEngine calculates podium by today date with date, maximum 
   assert.equal(getStudentInitials('SAMYUKTHA P V'), 'SP');
   assert.equal(getStudentInitials('GAUSHIK RAM.R'), 'GR');
   assert.equal(getStudentInitials('A.K.Shahana'), 'AS');
+  assert.equal(formatAssessmentTitle('SAT_Set_B_Reference_Format.docx'), 'SAT Set B Reference Format');
+  assert.equal(formatShortPlayerId('player-1796380842788-7x9kp'), 'ID · 7X9KP');
 
   const todayNoon = new Date(2026, 11, 4, 12, 0, 0).getTime();
   const todayKey = toLocalDateKey(todayNoon);

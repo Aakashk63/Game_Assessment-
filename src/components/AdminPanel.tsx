@@ -21,6 +21,9 @@ import {
 } from 'lucide-react';
 import {
   buildLeaderboardSummary,
+  formatAssessmentTitle,
+  formatShortPlayerId,
+  getStudentInitials,
   getTodayLocalDateKey,
   toLocalDateKey,
   type AdminLeaderboardEntry,
@@ -357,7 +360,7 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
   }
 
   return (
-    <div className="flex-1 overflow-y-auto bg-slate-950 text-white p-4 sm:p-6">
+    <div className="flex-1 overflow-y-auto bg-slate-950 text-white p-4 sm:p-6 font-['Plus_Jakarta_Sans','Quicksand',system-ui,sans-serif] antialiased">
       <div className="max-w-[1380px] mx-auto space-y-6">
         {/* Header Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900/90 border border-slate-800 rounded-2xl p-4">
@@ -747,99 +750,184 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
             </div>
 
             {/* Live Assessment Progress (Real-Time) */}
-            <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-black uppercase tracking-wider flex items-center gap-2">
-                  <Users size={16} className="text-emerald-400" /> Live Assessment Monitoring
-                </h2>
-                <span className="text-xs text-slate-400">
-                  {filteredLiveAssessments.length} Active / Recent Students
-                </span>
+            <div className="rounded-3xl bg-[#0c0d1b] border border-slate-800/90 shadow-2xl overflow-hidden">
+              <div className="p-5 sm:px-6 sm:py-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="relative flex h-2.5 w-2.5">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-400" />
+                  </span>
+                  <h2 className="text-sm sm:text-base font-bold tracking-tight text-white flex items-center gap-2">
+                    <Users size={16} className="text-emerald-400" /> Live Assessment Monitoring
+                  </h2>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-[11px] font-semibold tabular-nums">
+                    {filteredLiveAssessments.filter((la) => la.status === 'finished').length} Completed
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full bg-slate-800/80 border border-slate-700/70 text-slate-300 text-[11px] font-semibold tabular-nums">
+                    {filteredLiveAssessments.length} Active / Recent Students
+                  </span>
+                </div>
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
+                <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-800 text-slate-400 uppercase text-[10px] tracking-wider">
-                      <th className="py-2 pr-3">Student</th>
-                      <th className="py-2 pr-3">Room / Team</th>
-                      <th className="py-2 pr-3">Assessment</th>
-                      <th className="py-2 pr-3">Progress</th>
-                      <th className="py-2 pr-3">Correct / Wrong</th>
-                      <th className="py-2 pr-3">Score / Marks</th>
-                      <th className="py-2 pr-3">Status</th>
-                      <th className="py-2">Timestamps</th>
+                    <tr className="bg-slate-950/60 border-b border-slate-800/80 text-slate-400 uppercase text-[10px] font-bold tracking-[0.08em]">
+                      <th className="py-3 pl-6 pr-4">Student</th>
+                      <th className="py-3 px-4">Room / Team</th>
+                      <th className="py-3 px-4">Assessment</th>
+                      <th className="py-3 px-4">Progress</th>
+                      <th className="py-3 px-4">Correct / Wrong</th>
+                      <th className="py-3 px-4">Score / Marks</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 pl-4 pr-6 text-right">Timestamps</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody className="divide-y divide-slate-800/60">
                     {filteredLiveAssessments.length === 0 ? (
                       <tr>
-                        <td colSpan={8} className="py-6 text-center text-slate-500">
+                        <td colSpan={8} className="py-8 text-center text-xs text-slate-500 font-medium">
                           No active or completed multiplayer assessment sessions for this date yet.
                         </td>
                       </tr>
                     ) : (
-                      filteredLiveAssessments.slice(0, 60).map((la) => (
-                        <tr key={la.key} className="border-b border-slate-800/60 hover:bg-slate-800/30">
-                          <td className="py-2 pr-3">
-                            <p className="font-bold text-white">{la.studentName}</p>
-                            <p className="text-[10px] text-slate-500 font-mono truncate max-w-[130px]">
-                              {la.playerId}
-                            </p>
-                          </td>
-                          <td className="py-2 pr-3">
-                            <span className="font-mono text-cyan-300 font-bold">#{la.roomCode}</span>
-                            <span
-                              className={`ml-1.5 px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
-                                la.teamId === 'BLUE'
-                                  ? 'bg-blue-500/20 text-blue-300'
-                                  : 'bg-orange-500/20 text-orange-300'
-                              }`}
-                            >
-                              {la.teamId}
-                            </span>
-                          </td>
-                          <td className="py-2 pr-3 text-slate-300 max-w-[160px] truncate">
-                            {la.assessmentName}
-                          </td>
-                          <td className="py-2 pr-3">
-                            <span className="font-black text-white">
-                              Q{la.currentQuestionNumber}/{la.totalQuestions}
-                            </span>
-                            <p className="text-[10px] text-slate-400">
-                              {la.answeredCount} answered · {la.remainingCount} left
-                            </p>
-                          </td>
-                          <td className="py-2 pr-3">
-                            <span className="text-emerald-300 font-bold">{la.correctCount} ✓</span>
-                            <span className="text-slate-500 mx-1">/</span>
-                            <span className="text-rose-300 font-bold">{la.incorrectCount} ✗</span>
-                          </td>
-                          <td className="py-2 pr-3 font-black text-amber-300">
-                            {la.currentScore} / {la.maxMarks}
-                          </td>
-                          <td className="py-2 pr-3">
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
-                                la.status === 'finished'
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : la.submissionStatus === 'Submitted Current'
-                                  ? 'bg-cyan-500/20 text-cyan-300'
-                                  : 'bg-amber-500/20 text-amber-300'
-                              }`}
-                            >
-                              {la.status === 'finished' ? 'Completed' : la.submissionStatus}
-                            </span>
-                          </td>
-                          <td className="py-2 text-[10px] text-slate-400 whitespace-nowrap">
-                            <div>Start: {la.startedAt ? new Date(la.startedAt).toLocaleTimeString() : '—'}</div>
-                            {la.finishedAt && (
-                              <div className="text-emerald-300">
-                                Done: {new Date(la.finishedAt).toLocaleTimeString()}
+                      filteredLiveAssessments.slice(0, 60).map((la) => {
+                        const progressPct = Math.min(
+                          100,
+                          Math.round((la.answeredCount / Math.max(1, la.totalQuestions)) * 100)
+                        );
+                        const isBlue = la.teamId === 'BLUE';
+                        const isDone = la.status === 'finished';
+                        const prettyAssessment = formatAssessmentTitle(la.assessmentName);
+                        return (
+                          <tr
+                            key={la.key}
+                            className="hover:bg-slate-800/35 transition-colors group"
+                          >
+                            <td className="py-3.5 pl-6 pr-4">
+                              <div className="flex items-center gap-3 min-w-[165px]">
+                                <div
+                                  className={`w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-extrabold text-white shrink-0 ring-1 ${
+                                    isBlue
+                                      ? 'bg-blue-600/35 ring-blue-400/50 text-blue-100'
+                                      : 'bg-orange-600/35 ring-orange-400/50 text-orange-100'
+                                  }`}
+                                >
+                                  {getStudentInitials(la.studentName)}
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-[13px] tracking-tight text-white truncate max-w-[175px]">
+                                    {la.studentName}
+                                  </p>
+                                  <p
+                                    title={la.playerId}
+                                    className="text-[11px] font-medium text-slate-500 tabular-nums tracking-wide"
+                                  >
+                                    {formatShortPlayerId(la.playerId)}
+                                  </p>
+                                </div>
                               </div>
-                            )}
-                          </td>
-                        </tr>
-                      ))
+                            </td>
+                            <td className="py-3.5 px-4 whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <span className="font-mono text-xs font-bold text-cyan-300 tabular-nums">
+                                  #{la.roomCode}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold tracking-wider uppercase ${
+                                    isBlue
+                                      ? 'bg-blue-500/15 text-blue-300 border border-blue-500/30'
+                                      : 'bg-orange-500/15 text-orange-300 border border-orange-500/30'
+                                  }`}
+                                >
+                                  {la.teamId}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <p
+                                title={la.assessmentName}
+                                className="text-xs font-medium text-slate-200 max-w-[215px] truncate"
+                              >
+                                {prettyAssessment}
+                              </p>
+                            </td>
+                            <td className="py-3.5 px-4 min-w-[140px]">
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="font-bold text-white tabular-nums">
+                                  Q{la.currentQuestionNumber}/{la.totalQuestions}
+                                </span>
+                                <span className="text-[11px] text-slate-400 tabular-nums">
+                                  {progressPct}%
+                                </span>
+                              </div>
+                              <div className="mt-1 h-1.5 w-full rounded-full bg-slate-800/90 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all duration-300 ${
+                                    isDone ? 'bg-emerald-400' : 'bg-cyan-400'
+                                  }`}
+                                  style={{ width: `${Math.max(4, progressPct)}%` }}
+                                />
+                              </div>
+                              <p className="mt-1 text-[11px] text-slate-400 tabular-nums">
+                                {la.answeredCount} answered · {la.remainingCount} left
+                              </p>
+                            </td>
+                            <td className="py-3.5 px-4 whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5 text-xs tabular-nums">
+                                <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 font-bold">
+                                  {la.correctCount} ✓
+                                </span>
+                                <span className="px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-300 font-bold">
+                                  {la.incorrectCount} ✗
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4 whitespace-nowrap tabular-nums">
+                              <span className="text-[13px] font-extrabold text-amber-300">
+                                {la.currentScore}
+                              </span>
+                              <span className="text-xs font-medium text-slate-500">
+                                {' '}
+                                / {la.maxMarks}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4 whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
+                                  isDone
+                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                    : la.submissionStatus === 'Submitted Current'
+                                    ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                                    : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                }`}
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${
+                                    isDone
+                                      ? 'bg-emerald-400'
+                                      : la.submissionStatus === 'Submitted Current'
+                                      ? 'bg-cyan-400'
+                                      : 'bg-amber-400'
+                                  }`}
+                                />
+                                {isDone ? 'Completed' : la.submissionStatus}
+                              </span>
+                            </td>
+                            <td className="py-3.5 pl-4 pr-6 text-right text-[11px] text-slate-400 whitespace-nowrap tabular-nums">
+                              <div>
+                                Start: {la.startedAt ? new Date(la.startedAt).toLocaleTimeString() : '—'}
+                              </div>
+                              {la.finishedAt && (
+                                <div className="text-emerald-300 font-medium">
+                                  Done: {new Date(la.finishedAt).toLocaleTimeString()}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
