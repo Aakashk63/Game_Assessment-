@@ -24,9 +24,11 @@ import {
 import { SAT_QUESTIONS } from '../src/data/satQuestions.ts';
 import {
   buildLeaderboardSummary,
+  dedupeLiveAssessmentsByName,
   formatAssessmentTitle,
   formatShortPlayerId,
   getStudentInitials,
+  groupAnswersByStudent,
   toLocalDateKey,
 } from '../src/engine/adminLeaderboardEngine.ts';
 import { evaluateAnswerLocally } from '../src/engine/satEvaluator.ts';
@@ -1035,13 +1037,13 @@ test('adminLeaderboardEngine calculates podium by today date with date, maximum 
 
   const scores = [
     { id: '1', gameId: 'sat_challenge' as const, playerId: 'p1', studentName: 'SAMYUKTHA P V', score: 25, maxScore: 115, recordedAt: todayNoon },
-    { id: '2', gameId: 'color_burst' as const, playerId: 'p1', studentName: 'SAMYUKTHA P V', score: 16, maxScore: 115, recordedAt: todayNoon + 1000 },
+    { id: '2', gameId: 'sat_challenge' as const, playerId: 'p1', studentName: 'SAMYUKTHA P V', score: 41, maxScore: 115, recordedAt: todayNoon + 1000 },
     { id: '3', gameId: 'sat_challenge' as const, playerId: 'p2', studentName: 'GAUSHIK RAM.R', score: 39, maxScore: 115, recordedAt: todayNoon },
     { id: '4', gameId: 'sat_challenge' as const, playerId: 'p3', studentName: 'A.K.Shahana', score: 34, maxScore: 115, recordedAt: todayNoon },
     { id: '5', gameId: 'sat_challenge' as const, playerId: 'p4', studentName: 'YesterdayLeader', score: 500, maxScore: 1000, recordedAt: yesterdayNoon },
   ];
 
-  // Today default excludes YesterdayLeader and sums SAMYUKTHA P V (25+16=41)
+  // Today default excludes YesterdayLeader and keeps ONE top score per single student (41 for SAMYUKTHA P V, not 25+41=66)
   const todayRes = buildLeaderboardSummary(
     scores,
     [],
@@ -1056,6 +1058,7 @@ test('adminLeaderboardEngine calculates podium by today date with date, maximum 
     todayNoon
   );
   assert.equal(todayRes.leaderboard.length, 3);
+  assert.equal(todayRes.filteredScores.length, 3);
   assert.equal(todayRes.baseMax, 115);
   assert.equal(todayRes.totalMax, 145);
   assert.equal(todayRes.podiumTop3[0]?.studentName, 'SAMYUKTHA P V');
@@ -1065,6 +1068,32 @@ test('adminLeaderboardEngine calculates podium by today date with date, maximum 
   assert.equal(todayRes.podiumTop3[1]?.percentage, 26.9);
   assert.equal(todayRes.podiumTop3[2]?.studentName, 'A.K.Shahana');
   assert.equal(todayRes.podiumTop3[2]?.percentage, 23.4);
+
+  // Deduplicates Live Assessment Monitoring and groups Question Answers into one score per person
+  const dedupedLive = dedupeLiveAssessmentsByName([
+    {
+      key: '111:p1', roomCode: '111', playerId: 'p1', studentName: 'Shreshta', teamId: 'BLUE',
+      assessmentName: 'SAT', status: 'finished', startedAt: todayNoon, finishedAt: todayNoon,
+      currentQuestionNumber: 15, totalQuestions: 15, answeredCount: 15, remainingCount: 0,
+      currentScore: 1300, maxMarks: 1500, correctCount: 13, incorrectCount: 2, submissionStatus: 'Completed', updatedAt: todayNoon,
+    },
+    {
+      key: '222:p1', roomCode: '222', playerId: 'p1', studentName: 'Shreshta', teamId: 'BLUE',
+      assessmentName: 'SAT', status: 'finished', startedAt: todayNoon, finishedAt: todayNoon + 5000,
+      currentQuestionNumber: 15, totalQuestions: 15, answeredCount: 15, remainingCount: 0,
+      currentScore: 1500, maxMarks: 1500, correctCount: 15, incorrectCount: 0, submissionStatus: 'Completed', updatedAt: todayNoon + 5000,
+    },
+  ]);
+  assert.equal(dedupedLive.length, 1);
+  assert.equal(dedupedLive[0].currentScore, 1500);
+
+  const groupedAns = groupAnswersByStudent([
+    { id: 'a1', gameId: 'sat_challenge', playerId: 'p1', studentName: 'Shreshta', questionId: 1, questionText: 'Q1', selectedOption: 'B', selectedText: 'clearly', correctOption: 'B', isCorrect: true, pointsAwarded: 100, submittedAt: todayNoon },
+    { id: 'a2', gameId: 'sat_challenge', playerId: 'p1', studentName: 'Shreshta', questionId: 2, questionText: 'Q2', selectedOption: 'A', selectedText: 'x', correctOption: 'C', isCorrect: false, pointsAwarded: 0, submittedAt: todayNoon + 100 },
+  ]);
+  assert.equal(groupedAns.length, 1);
+  assert.equal(groupedAns[0].totalPoints, 100);
+  assert.equal(groupedAns[0].totalQuestions, 2);
 
   // Date filter picks yesterday cleanly
   const yestRes = buildLeaderboardSummary(

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   ArrowLeft,
   Award,
@@ -21,10 +21,12 @@ import {
 } from 'lucide-react';
 import {
   buildLeaderboardSummary,
+  dedupeLiveAssessmentsByName,
   formatAssessmentTitle,
   formatShortPlayerId,
   getStudentInitials,
   getTodayLocalDateKey,
+  groupAnswersByStudent,
   toLocalDateKey,
   type AdminLeaderboardEntry,
   type LeaderboardDateMode,
@@ -87,6 +89,7 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
 
   const [gameFilter, setGameFilter] = useState<string>('ALL');
   const [answerFilter, setAnswerFilter] = useState<'ALL' | 'CORRECT' | 'WRONG'>('ALL');
+  const [expandedAnswerStudent, setExpandedAnswerStudent] = useState<string | null>(null);
 
   const [dateMode, setDateMode] = useState<LeaderboardDateMode>('today');
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayLocalDateKey());
@@ -276,16 +279,19 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
 
   const filteredLiveAssessments = useMemo(() => {
     const all = overview?.liveAssessments ?? [];
-    if (dateMode === 'all') return all;
-    const targetKey = dateMode === 'today' ? getTodayLocalDateKey() : selectedDate;
-    return all.filter((la) => {
-      const ts = la.finishedAt ?? la.updatedAt ?? la.startedAt;
-      if (!ts) return dateMode === 'today';
-      return (
-        toLocalDateKey(ts) === targetKey ||
-        (dateMode === 'today' && la.status !== 'finished' && la.status !== 'abandoned')
-      );
-    });
+    const dateFiltered =
+      dateMode === 'all'
+        ? all
+        : all.filter((la) => {
+            const targetKey = dateMode === 'today' ? getTodayLocalDateKey() : selectedDate;
+            const ts = la.finishedAt ?? la.updatedAt ?? la.startedAt;
+            if (!ts) return dateMode === 'today';
+            return (
+              toLocalDateKey(ts) === targetKey ||
+              (dateMode === 'today' && la.status !== 'finished' && la.status !== 'abandoned')
+            );
+          });
+    return dedupeLiveAssessmentsByName(dateFiltered);
   }, [overview, dateMode, selectedDate]);
 
   const filteredScores = leaderboardData.filteredScores;
@@ -297,6 +303,11 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
       return true;
     });
   }, [leaderboardData.filteredAnswers, answerFilter]);
+
+  const groupedStudentAnswers = useMemo(
+    () => groupAnswersByStudent(filteredAnswers),
+    [filteredAnswers]
+  );
 
   if (!unlocked) {
     return (
@@ -614,7 +625,7 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
                   <span>Top Performers Podium</span>
                 </h2>
                 <p className="text-xs font-semibold text-slate-400">
-                  Ranked by Cumulative Score • Base Max: {leaderboardData.baseMax} Points
+                  One Consolidated Score per Student • Base Max: {leaderboardData.baseMax} Points
                   {leaderboardData.extraMarkMax > 0 ? ` • Extra Max: +${leaderboardData.extraMarkMax}` : ''}
                 </p>
               </div>
@@ -952,9 +963,9 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
                       <th className="py-2.5 pr-4">Member</th>
                       <th className="py-2.5 pr-4">Base Score</th>
                       <th className="py-2.5 pr-4">Extra Mark</th>
-                      <th className="py-2.5 pr-4">Cumulative</th>
+                      <th className="py-2.5 pr-4">Total Score</th>
                       <th className="py-2.5 pr-4">Highest Score</th>
-                      <th className="py-2.5 pr-4">Games Played</th>
+                      <th className="py-2.5 pr-4">Attempts</th>
                       <th className="py-2.5">Correct Answers</th>
                     </tr>
                   </thead>
@@ -1132,54 +1143,112 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-800 text-slate-400 uppercase text-[10px] tracking-wider">
-                    <th className="py-2 pr-3">Student</th>
-                    <th className="py-2 pr-3">Game</th>
-                    <th className="py-2 pr-3">Question</th>
-                    <th className="py-2 pr-3">Selected</th>
-                    <th className="py-2 pr-3">Correct</th>
-                    <th className="py-2 pr-3">Status</th>
-                    <th className="py-2">Points</th>
+                    <th className="py-2.5 pr-3">Student</th>
+                    <th className="py-2.5 pr-3">Games</th>
+                    <th className="py-2.5 pr-3">Questions</th>
+                    <th className="py-2.5 pr-3">Correct / Wrong</th>
+                    <th className="py-2.5 pr-3">Total Score</th>
+                    <th className="py-2.5 text-right">Details</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredAnswers.length === 0 ? (
+                  {groupedStudentAnswers.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-6 text-center text-slate-500">
+                      <td colSpan={6} className="py-6 text-center text-slate-500">
                         No question responses match the selected filter yet.
                       </td>
                     </tr>
                   ) : (
-                    filteredAnswers.map((a) => (
-                      <tr key={a.id} className="border-b border-slate-800/60 hover:bg-slate-800/30">
-                        <td className="py-2.5 pr-3 font-bold text-white">{a.studentName}</td>
-                        <td className="py-2.5 pr-3 text-indigo-300 font-semibold">
-                          {GAME_LABELS[a.gameId] || a.gameId}
-                        </td>
-                        <td className="py-2.5 pr-3 text-slate-300 max-w-[320px] truncate" title={a.questionText}>
-                          Q{a.questionId}: {a.questionText}
-                        </td>
-                        <td className="py-2.5 pr-3 font-bold text-slate-200">
-                          {a.selectedOption}
-                          {a.selectedText ? ` (${a.selectedText})` : ''}
-                        </td>
-                        <td className="py-2.5 pr-3 font-bold text-emerald-300">
-                          {a.correctOption}
-                          {a.correctText ? ` (${a.correctText})` : ''}
-                        </td>
-                        <td className="py-2.5 pr-3">
-                          {a.isCorrect ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-black uppercase">
-                              <CheckCircle2 size={12} /> Correct
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-black uppercase">
-                              <XCircle size={12} /> Incorrect
-                            </span>
+                    groupedStudentAnswers.map((g) => {
+                      const isExpanded = expandedAnswerStudent === g.key;
+                      return (
+                        <Fragment key={g.key}>
+                          <tr
+                            className="border-b border-slate-800/60 hover:bg-slate-800/30 transition-colors"
+                          >
+                            <td className="py-3 pr-3 font-bold text-white">
+                              <div className="flex items-center gap-2.5">
+                                <span className="w-7 h-7 rounded-full bg-indigo-600/35 border border-indigo-400/40 text-[10px] font-black flex items-center justify-center shrink-0">
+                                  {g.initials}
+                                </span>
+                                <span>{g.studentName}</span>
+                              </div>
+                            </td>
+                            <td className="py-3 pr-3 text-indigo-300 font-semibold">
+                              {g.gameIds.map((gid) => GAME_LABELS[gid] || gid).join(', ')}
+                            </td>
+                            <td className="py-3 pr-3 font-bold text-slate-200 tabular-nums">
+                              {g.totalQuestions} questions
+                            </td>
+                            <td className="py-3 pr-3 tabular-nums">
+                              <span className="text-emerald-300 font-bold">{g.correctCount} ✓</span>
+                              <span className="text-slate-500 mx-1">/</span>
+                              <span className="text-rose-300 font-bold">{g.incorrectCount} ✗</span>
+                            </td>
+                            <td className="py-3 pr-3 font-black text-amber-300 tabular-nums">
+                              {g.totalPoints} pts
+                            </td>
+                            <td className="py-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedAnswerStudent(isExpanded ? null : g.key)
+                                }
+                                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-cyan-300 cursor-pointer"
+                              >
+                                {isExpanded ? 'Hide Q&A' : 'Inspect Q&A'}
+                              </button>
+                            </td>
+                          </tr>
+                          {isExpanded && (
+                            <tr key={`${g.key}-detail`} className="bg-slate-950/75 border-b border-slate-800">
+                              <td colSpan={6} className="p-3">
+                                <div className="overflow-x-auto rounded-xl border border-slate-800/80">
+                                  <table className="w-full text-left text-[11px]">
+                                    <thead>
+                                      <tr className="bg-slate-900/90 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
+                                        <th className="py-2 px-3">Question</th>
+                                        <th className="py-2 px-3">Selected</th>
+                                        <th className="py-2 px-3">Verified Answer</th>
+                                        <th className="py-2 px-3">Status</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-800/50">
+                                      {g.answers.map((a) => (
+                                        <tr key={a.id}>
+                                          <td className="py-2 px-3 text-slate-200 max-w-[360px] truncate" title={a.questionText}>
+                                            Q{a.questionId}: {a.questionText}
+                                          </td>
+                                          <td className="py-2 px-3 font-semibold text-slate-300">
+                                            {a.selectedOption}
+                                            {a.selectedText ? ` (${a.selectedText})` : ''}
+                                          </td>
+                                          <td className="py-2 px-3 font-semibold text-emerald-300">
+                                            {a.correctOption}
+                                            {a.correctText ? ` (${a.correctText})` : ''}
+                                          </td>
+                                          <td className="py-2 px-3">
+                                            {a.isCorrect ? (
+                                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold">
+                                                <CheckCircle2 size={11} /> Correct
+                                              </span>
+                                            ) : (
+                                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 font-bold">
+                                                <XCircle size={11} /> Incorrect
+                                              </span>
+                                            )}
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </td>
+                            </tr>
                           )}
-                        </td>
-                        <td className="py-2.5 font-black text-amber-300">+{a.pointsAwarded}</td>
-                      </tr>
-                    ))
+                        </Fragment>
+                      );
+                    })
                   )}
                 </tbody>
               </table>

@@ -1,8 +1,21 @@
-import type { AdminAnswerEntry, AdminScoreEntry } from '../services/apiService.ts';
+import type { AdminAnswerEntry, AdminScoreEntry, LiveAssessmentSession } from '../services/apiService.ts';
 import type { GameId } from '../types/game.ts';
 
 export type LeaderboardDateMode = 'today' | 'date' | 'all';
 export type LeaderboardExtraFilter = 'ALL' | 'WITH_EXTRA' | 'WITHIN_MAX';
+
+export interface AdminGroupedStudentAnswers {
+  key: string;
+  studentName: string;
+  initials: string;
+  gameIds: GameId[];
+  totalQuestions: number;
+  correctCount: number;
+  incorrectCount: number;
+  totalPoints: number;
+  latestSubmittedAt: number;
+  answers: AdminAnswerEntry[];
+}
 
 export interface AdminLeaderboardEntry {
   key: string;
@@ -142,16 +155,40 @@ export function buildLeaderboardSummary(
     ? answers.filter((a) => toLocalDateKey(a.submittedAt) === activeDateKey)
     : answers;
 
-  const filteredScores = (
+  const sortedScores = (
     options.gameFilter === 'ALL'
       ? dateScores
       : dateScores.filter((s) => s.gameId === options.gameFilter)
   ).sort((a, b) => b.score - a.score || b.recordedAt - a.recordedAt);
 
-  const filteredAnswers =
+  // Deduplicate to one single top/latest score row per student name so All Game Scores never duplicates a person
+  const scoreByStudent = new Map<string, AdminScoreEntry>();
+  for (const s of sortedScores) {
+    const key = (s.studentName.trim() || 'Student').toLowerCase();
+    if (!scoreByStudent.has(key)) {
+      scoreByStudent.set(key, s);
+    }
+  }
+  const filteredScores = Array.from(scoreByStudent.values());
+
+  const rawFilteredAnswers =
     options.gameFilter === 'ALL'
       ? dateAnswers
       : dateAnswers.filter((a) => a.gameId === options.gameFilter);
+
+  // Keep latest answer per (studentName, gameId, questionId) so retakes do not stack multiple scores per question
+  const dedupedAnsMap = new Map<string, AdminAnswerEntry>();
+  for (const a of rawFilteredAnswers) {
+    const sKey = (a.studentName.trim() || 'Student').toLowerCase();
+    const ansKey = `${sKey}::${a.gameId}::${a.questionId}`;
+    const prev = dedupedAnsMap.get(ansKey);
+    if (!prev || a.submittedAt > prev.submittedAt) {
+      dedupedAnsMap.set(ansKey, a);
+    }
+  }
+  const filteredAnswers = Array.from(dedupedAnsMap.values()).sort(
+    (a, b) => b.submittedAt - a.submittedAt
+  );
 
   const topByGame: Record<string, AdminScoreEntry | null> = {};
   for (const gid of ALL_GAME_IDS) {
@@ -211,10 +248,11 @@ export function buildLeaderboardSummary(
     return map.get(key)!;
   };
 
-  for (const s of filteredScores) {
+  for (const s of sortedScores) {
     const m = ensure(s.studentName, s.playerId, s.recordedAt);
     m.gamesPlayed += 1;
-    m.baseScore += s.score;
+    // Keep ONE consolidated top score per single student instead of stacking duplicate match/question scores
+    if (s.score > m.baseScore) m.baseScore = s.score;
     if (s.score > m.highestScore) m.highestScore = s.score;
   }
 
@@ -272,5 +310,89 @@ export function buildLeaderboardSummary(
     leaderboard: entries,
     podiumTop3: [entries[0] ?? null, entries[1] ?? null, entries[2] ?? null],
   };
+}
+
+/**
+ * Deduplicates Live Assessment Monitoring rows to one entry per student name,
+ * preferring active in-progress attempts or highest completed score/progress.
+ */
+export function dedupeLiveAssessmentsByName(
+  sessions: LiveAssessmentSession[]
+): LiveAssessmentSession[] {
+  const byName = new Map<string, LiveAssessmentSession>();
+  const rankScore = (s: LiveAssessmentSession) => {
+    const isActiveWithProgress =
+      (s.status === 'playing' || s.status === 'question_review') && s.answeredCount > 0 ? 1 : 0;
+    return [isActiveWithProgress, s.answeredCount, s.currentScore, s.updatedAt];
+  };
+  for (const s of sessions) {
+    const key = (s.studentName.trim() || s.playerId || s.key).toLowerCase();
+    const cur = byName.get(key);
+    if (!cur) {
+      byName.set(key, s);
+      continue;
+    }
+    const a = rankScore(s);
+    const b = rankScore(cur);
+    const better =
+      a[0] !== b[0]
+        ? a[0] > b[0]
+        : a[1] !== b[1]
+        ? a[1] > b[1]
+        : a[2] !== b[2]
+        ? a[2] > b[2]
+        : a[3] > b[3];
+    if (better) {
+      byName.set(key, s);
+    }
+  }
+  return Array.from(byName.values());
+}
+
+/**
+ * Consolidates per-question answer logs into one summary entry per student name
+ * so one person never receives multiple separate question-score rows.
+ */
+export function groupAnswersByStudent(
+  answers: AdminAnswerEntry[]
+): AdminGroupedStudentAnswers[] {
+  const map = new Map<string, AdminGroupedStudentAnswers>();
+  for (const a of answers) {
+    const cleanName = a.studentName.trim() || 'Student';
+    const key = cleanName.toLowerCase();
+    let group = map.get(key);
+    if (!group) {
+      group = {
+        key,
+        studentName: cleanName,
+        initials: getStudentInitials(cleanName),
+        gameIds: [],
+        totalQuestions: 0,
+        correctCount: 0,
+        incorrectCount: 0,
+        totalPoints: 0,
+        latestSubmittedAt: a.submittedAt,
+        answers: [],
+      };
+      map.set(key, group);
+    }
+    if (!group.gameIds.includes(a.gameId)) {
+      group.gameIds.push(a.gameId);
+    }
+    group.answers.push(a);
+    group.totalQuestions += 1;
+    if (a.isCorrect) group.correctCount += 1;
+    else group.incorrectCount += 1;
+    group.totalPoints += Number(a.pointsAwarded || 0);
+    if (a.submittedAt > group.latestSubmittedAt) {
+      group.latestSubmittedAt = a.submittedAt;
+    }
+  }
+  return Array.from(map.values())
+    .map((g) => ({
+      ...g,
+      answers: [...g.answers].sort((x, y) => Number(x.questionId) - Number(y.questionId)),
+    }))
+    .sort((a, b) => b.totalPoints - a.totalPoints || b.latestSubmittedAt - a.latestSubmittedAt);
 }
 
