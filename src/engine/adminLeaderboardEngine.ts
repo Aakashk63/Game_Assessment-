@@ -1,0 +1,249 @@
+import type { AdminAnswerEntry, AdminScoreEntry } from '../services/apiService.ts';
+import type { GameId } from '../types/game.ts';
+
+export type LeaderboardDateMode = 'today' | 'date' | 'all';
+export type LeaderboardExtraFilter = 'ALL' | 'WITH_EXTRA' | 'WITHIN_MAX';
+
+export interface AdminLeaderboardEntry {
+  key: string;
+  studentName: string;
+  initials: string;
+  playerId: string;
+  baseScore: number;
+  extraScore: number;
+  cumulativeScore: number;
+  highestScore: number;
+  gamesPlayed: number;
+  correctAnswers: number;
+  totalAnswers: number;
+  percentage: number;
+  lastRecordedAt: number;
+}
+
+export interface LeaderboardFilterOptions {
+  dateMode: LeaderboardDateMode;
+  selectedDate: string;
+  gameFilter: string;
+  maximumMarkOverride?: number | null;
+  extraMarkMax: number;
+  perStudentExtra?: Record<string, number>;
+  extraFilter?: LeaderboardExtraFilter;
+  defaultAutoBaseMax?: number;
+}
+
+export interface LeaderboardBuildResult {
+  activeDateKey: string | null;
+  baseMax: number;
+  extraMarkMax: number;
+  totalMax: number;
+  filteredScores: AdminScoreEntry[];
+  filteredAnswers: AdminAnswerEntry[];
+  topByGame: Record<string, AdminScoreEntry | null>;
+  leaderboard: AdminLeaderboardEntry[];
+  podiumTop3: [
+    AdminLeaderboardEntry | null,
+    AdminLeaderboardEntry | null,
+    AdminLeaderboardEntry | null,
+  ];
+}
+
+const ALL_GAME_IDS: GameId[] = [
+  'sat_challenge',
+  'bird_strike',
+  'tug_of_war',
+  'online_tug',
+  'memory_arena',
+  'color_burst',
+];
+
+/**
+ * Converts a UTC/epoch timestamp in milliseconds to the local calendar key YYYY-MM-DD.
+ */
+export function toLocalDateKey(timestampMs: number): string {
+  const d = new Date(timestampMs);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function getTodayLocalDateKey(nowMs = Date.now()): string {
+  return toLocalDateKey(nowMs);
+}
+
+/**
+ * Extracts clean 2-letter monogram initials for the Podium avatars:
+ * e.g. "SAMYUKTHA P V" -> "SP", "GAUSHIK RAM.R" -> "GR", "A.K.Shahana" -> "AS".
+ */
+export function getStudentInitials(name: string): string {
+  const clean = name.trim();
+  if (!clean) return 'ST';
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    const a = words[0].replace(/[^a-zA-Z0-9]/g, '')[0] ?? words[0][0];
+    const b = words[1].replace(/[^a-zA-Z0-9]/g, '')[0] ?? words[1][0];
+    return `${a}${b}`.toUpperCase();
+  }
+  const dotParts = clean.split('.').filter(Boolean);
+  if (dotParts.length >= 2) {
+    const first = dotParts[0].replace(/[^a-zA-Z0-9]/g, '')[0] ?? '';
+    const last = dotParts[dotParts.length - 1].replace(/[^a-zA-Z0-9]/g, '')[0] ?? '';
+    if (first && last) return `${first}${last}`.toUpperCase();
+  }
+  const alnum = clean.replace(/[^a-zA-Z0-9]/g, '');
+  return (alnum.slice(0, 2) || 'ST').toUpperCase();
+}
+
+export function buildLeaderboardSummary(
+  scores: AdminScoreEntry[],
+  answers: AdminAnswerEntry[],
+  options: LeaderboardFilterOptions,
+  nowMs = Date.now()
+): LeaderboardBuildResult {
+  const todayKey = getTodayLocalDateKey(nowMs);
+  const activeDateKey =
+    options.dateMode === 'all'
+      ? null
+      : options.dateMode === 'today'
+      ? todayKey
+      : options.selectedDate || todayKey;
+
+  const dateScores = activeDateKey
+    ? scores.filter((s) => toLocalDateKey(s.recordedAt) === activeDateKey)
+    : scores;
+  const dateAnswers = activeDateKey
+    ? answers.filter((a) => toLocalDateKey(a.submittedAt) === activeDateKey)
+    : answers;
+
+  const filteredScores = (
+    options.gameFilter === 'ALL'
+      ? dateScores
+      : dateScores.filter((s) => s.gameId === options.gameFilter)
+  ).sort((a, b) => b.score - a.score || b.recordedAt - a.recordedAt);
+
+  const filteredAnswers =
+    options.gameFilter === 'ALL'
+      ? dateAnswers
+      : dateAnswers.filter((a) => a.gameId === options.gameFilter);
+
+  const topByGame: Record<string, AdminScoreEntry | null> = {};
+  for (const gid of ALL_GAME_IDS) {
+    topByGame[gid] =
+      dateScores.filter((s) => s.gameId === gid).sort((a, b) => b.score - a.score || b.recordedAt - a.recordedAt)[0] ??
+      null;
+  }
+
+  // Derive Base Max automatically from filtered scores' maxScore if no override provided
+  const observedMax = filteredScores.reduce(
+    (max, s) => (typeof s.maxScore === 'number' && s.maxScore > max ? s.maxScore : max),
+    0
+  );
+  const autoBaseMax =
+    observedMax > 0 ? observedMax : Math.max(1, options.defaultAutoBaseMax ?? 100);
+  const baseMax =
+    typeof options.maximumMarkOverride === 'number' && options.maximumMarkOverride > 0
+      ? Math.round(options.maximumMarkOverride)
+      : Math.round(autoBaseMax);
+  const extraMarkMax = Math.max(0, Math.round(options.extraMarkMax || 0));
+  const totalMax = Math.max(1, baseMax + extraMarkMax);
+
+  const map = new Map<
+    string,
+    {
+      key: string;
+      studentName: string;
+      playerId: string;
+      baseScore: number;
+      highestScore: number;
+      gamesPlayed: number;
+      correctAnswers: number;
+      totalAnswers: number;
+      lastRecordedAt: number;
+    }
+  >();
+
+  const ensure = (studentName: string, playerId: string, recordedAt = 0) => {
+    const cleanName = studentName.trim() || 'Student';
+    const key = cleanName.toLowerCase();
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, {
+        key,
+        studentName: cleanName,
+        playerId: playerId || key,
+        baseScore: 0,
+        highestScore: 0,
+        gamesPlayed: 0,
+        correctAnswers: 0,
+        totalAnswers: 0,
+        lastRecordedAt: recordedAt,
+      });
+    } else if (recordedAt > existing.lastRecordedAt) {
+      existing.lastRecordedAt = recordedAt;
+    }
+    return map.get(key)!;
+  };
+
+  for (const s of filteredScores) {
+    const m = ensure(s.studentName, s.playerId, s.recordedAt);
+    m.gamesPlayed += 1;
+    m.baseScore += s.score;
+    if (s.score > m.highestScore) m.highestScore = s.score;
+  }
+
+  for (const a of filteredAnswers) {
+    const m = ensure(a.studentName, a.playerId, a.submittedAt);
+    m.totalAnswers += 1;
+    if (a.isCorrect) m.correctAnswers += 1;
+  }
+
+  const perStudentExtra = options.perStudentExtra ?? {};
+  const extraFilter = options.extraFilter ?? 'ALL';
+
+  const entries: AdminLeaderboardEntry[] = Array.from(map.values())
+    .map((m) => {
+      const extraScore = Math.max(0, Math.round(perStudentExtra[m.key] ?? 0));
+      const cumulativeScore = m.baseScore + extraScore;
+      const percentage = Math.min(999.9, Math.round((cumulativeScore / totalMax) * 1000) / 10);
+      return {
+        key: m.key,
+        studentName: m.studentName,
+        initials: getStudentInitials(m.studentName),
+        playerId: m.playerId,
+        baseScore: m.baseScore,
+        extraScore,
+        cumulativeScore,
+        highestScore: m.highestScore,
+        gamesPlayed: m.gamesPlayed,
+        correctAnswers: m.correctAnswers,
+        totalAnswers: m.totalAnswers,
+        percentage,
+        lastRecordedAt: m.lastRecordedAt,
+      };
+    })
+    .filter((entry) => {
+      if (extraFilter === 'WITH_EXTRA') return entry.extraScore > 0;
+      if (extraFilter === 'WITHIN_MAX') return entry.cumulativeScore <= baseMax;
+      return true;
+    })
+    .sort(
+      (a, b) =>
+        b.cumulativeScore - a.cumulativeScore ||
+        b.highestScore - a.highestScore ||
+        b.correctAnswers - a.correctAnswers ||
+        a.studentName.localeCompare(b.studentName)
+    );
+
+  return {
+    activeDateKey,
+    baseMax,
+    extraMarkMax,
+    totalMax,
+    filteredScores,
+    filteredAnswers,
+    topByGame,
+    leaderboard: entries,
+    podiumTop3: [entries[0] ?? null, entries[1] ?? null, entries[2] ?? null],
+  };
+}
+

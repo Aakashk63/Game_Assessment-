@@ -22,6 +22,11 @@ import {
   getGridSizeForLevel,
 } from '../src/engine/colorBurstEngine.ts';
 import { SAT_QUESTIONS } from '../src/data/satQuestions.ts';
+import {
+  buildLeaderboardSummary,
+  getStudentInitials,
+  toLocalDateKey,
+} from '../src/engine/adminLeaderboardEngine.ts';
 import { evaluateAnswerLocally } from '../src/engine/satEvaluator.ts';
 import { setStoredCustomQuestionBank } from '../src/services/questionBankService.ts';
 import { calculateSatSummary, getAchievementTitle } from '../src/engine/satEngine.ts';
@@ -1012,4 +1017,103 @@ test('getTeamPilotCharacters returns every players chosen character per team wit
   ];
   assert.deepEqual(getTeamPilotCharacters(roster, 'BLUE'), ['kael', 'zuri']);
   assert.deepEqual(getTeamPilotCharacters(roster, 'ORANGE'), ['kael', 'nova']);
+});
+
+test('adminLeaderboardEngine calculates podium by today date with date, maximum & extra mark filters', () => {
+  assert.equal(getStudentInitials('SAMYUKTHA P V'), 'SP');
+  assert.equal(getStudentInitials('GAUSHIK RAM.R'), 'GR');
+  assert.equal(getStudentInitials('A.K.Shahana'), 'AS');
+
+  const todayNoon = new Date(2026, 11, 4, 12, 0, 0).getTime();
+  const todayKey = toLocalDateKey(todayNoon);
+  const yesterdayNoon = new Date(2026, 11, 3, 12, 0, 0).getTime();
+  const yesterdayKey = toLocalDateKey(yesterdayNoon);
+
+  const scores = [
+    { id: '1', gameId: 'sat_challenge' as const, playerId: 'p1', studentName: 'SAMYUKTHA P V', score: 25, maxScore: 115, recordedAt: todayNoon },
+    { id: '2', gameId: 'color_burst' as const, playerId: 'p1', studentName: 'SAMYUKTHA P V', score: 16, maxScore: 115, recordedAt: todayNoon + 1000 },
+    { id: '3', gameId: 'sat_challenge' as const, playerId: 'p2', studentName: 'GAUSHIK RAM.R', score: 39, maxScore: 115, recordedAt: todayNoon },
+    { id: '4', gameId: 'sat_challenge' as const, playerId: 'p3', studentName: 'A.K.Shahana', score: 34, maxScore: 115, recordedAt: todayNoon },
+    { id: '5', gameId: 'sat_challenge' as const, playerId: 'p4', studentName: 'YesterdayLeader', score: 500, maxScore: 1000, recordedAt: yesterdayNoon },
+  ];
+
+  // Today default excludes YesterdayLeader and sums SAMYUKTHA P V (25+16=41)
+  const todayRes = buildLeaderboardSummary(
+    scores,
+    [],
+    {
+      dateMode: 'today',
+      selectedDate: todayKey,
+      gameFilter: 'ALL',
+      maximumMarkOverride: 115,
+      extraMarkMax: 30,
+      extraFilter: 'ALL',
+    },
+    todayNoon
+  );
+  assert.equal(todayRes.leaderboard.length, 3);
+  assert.equal(todayRes.baseMax, 115);
+  assert.equal(todayRes.totalMax, 145);
+  assert.equal(todayRes.podiumTop3[0]?.studentName, 'SAMYUKTHA P V');
+  assert.equal(todayRes.podiumTop3[0]?.cumulativeScore, 41);
+  assert.equal(todayRes.podiumTop3[0]?.percentage, 28.3);
+  assert.equal(todayRes.podiumTop3[1]?.studentName, 'GAUSHIK RAM.R');
+  assert.equal(todayRes.podiumTop3[1]?.percentage, 26.9);
+  assert.equal(todayRes.podiumTop3[2]?.studentName, 'A.K.Shahana');
+  assert.equal(todayRes.podiumTop3[2]?.percentage, 23.4);
+
+  // Date filter picks yesterday cleanly
+  const yestRes = buildLeaderboardSummary(
+    scores,
+    [],
+    {
+      dateMode: 'date',
+      selectedDate: yesterdayKey,
+      gameFilter: 'ALL',
+      maximumMarkOverride: null,
+      extraMarkMax: 0,
+      extraFilter: 'ALL',
+    },
+    todayNoon
+  );
+  assert.equal(yestRes.leaderboard.length, 1);
+  assert.equal(yestRes.leaderboard[0].studentName, 'YesterdayLeader');
+
+  // Extra Mark per-student + WITH_EXTRA filter + WITHIN_MAX filter
+  const extraOnlyRes = buildLeaderboardSummary(
+    scores,
+    [],
+    {
+      dateMode: 'today',
+      selectedDate: todayKey,
+      gameFilter: 'ALL',
+      maximumMarkOverride: 40,
+      extraMarkMax: 10,
+      perStudentExtra: { 'a.k.shahana': 12 },
+      extraFilter: 'WITH_EXTRA',
+    },
+    todayNoon
+  );
+  assert.equal(extraOnlyRes.leaderboard.length, 1);
+  assert.equal(extraOnlyRes.leaderboard[0].studentName, 'A.K.Shahana');
+  assert.equal(extraOnlyRes.leaderboard[0].cumulativeScore, 46);
+
+  // WITHIN_MAX keeps cumulative <= baseMax (39 and 34 <= 40; excludes 41)
+  const withinMaxRes = buildLeaderboardSummary(
+    scores,
+    [],
+    {
+      dateMode: 'today',
+      selectedDate: todayKey,
+      gameFilter: 'ALL',
+      maximumMarkOverride: 40,
+      extraMarkMax: 0,
+      extraFilter: 'WITHIN_MAX',
+    },
+    todayNoon
+  );
+  assert.deepEqual(
+    withinMaxRes.leaderboard.map((e) => e.studentName),
+    ['GAUSHIK RAM.R', 'A.K.Shahana']
+  );
 });

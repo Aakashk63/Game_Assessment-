@@ -2,17 +2,31 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import {
   ArrowLeft,
   Award,
+  Calendar,
   CheckCircle2,
+  Crown,
   FileText,
+  Filter,
   Lock,
+  PlusCircle,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Trophy,
   Upload,
   Users,
   XCircle,
+  Zap,
 } from 'lucide-react';
+import {
+  buildLeaderboardSummary,
+  getTodayLocalDateKey,
+  toLocalDateKey,
+  type AdminLeaderboardEntry,
+  type LeaderboardDateMode,
+  type LeaderboardExtraFilter,
+} from '../engine/adminLeaderboardEngine';
 import { apiService, type AdminOverviewData } from '../services/apiService';
 import type { QuestionBankGameId } from '../services/questionBankService';
 import type { GameId } from '../types/game';
@@ -70,6 +84,20 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
 
   const [gameFilter, setGameFilter] = useState<string>('ALL');
   const [answerFilter, setAnswerFilter] = useState<'ALL' | 'CORRECT' | 'WRONG'>('ALL');
+
+  const [dateMode, setDateMode] = useState<LeaderboardDateMode>('today');
+  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayLocalDateKey());
+  const [maximumMarkInput, setMaximumMarkInput] = useState<string>('');
+  const [extraMarkInput, setExtraMarkInput] = useState<string>('0');
+  const [extraFilter, setExtraFilter] = useState<LeaderboardExtraFilter>('ALL');
+  const [perStudentExtraMap, setPerStudentExtraMap] = useState<Record<string, number>>(() => {
+    try {
+      const raw = localStorage.getItem('edugames_admin_student_extra_v1');
+      return raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    } catch {
+      return {};
+    }
+  });
 
   const [uploadTarget, setUploadTarget] = useState<QuestionBankGameId | 'both'>('both');
   const [uploading, setUploading] = useState(false);
@@ -178,24 +206,94 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
     }
   };
 
-  const filteredScores = useMemo(() => {
-    if (!overview) return [];
-    const list =
-      gameFilter === 'ALL'
-        ? overview.scores
-        : overview.scores.filter((s) => s.gameId === gameFilter);
-    return [...list].sort((a, b) => b.score - a.score || b.recordedAt - a.recordedAt);
-  }, [overview, gameFilter]);
+  const updateStudentExtraMark = (studentKey: string, value: string) => {
+    const num = Math.max(0, Math.round(Number(value) || 0));
+    const dateScope = dateMode === 'all' ? 'ALL' : dateMode === 'today' ? getTodayLocalDateKey() : selectedDate;
+    const scopedKey = `${dateScope}::${studentKey}`;
+    setPerStudentExtraMap((prev) => {
+      const next = { ...prev, [scopedKey]: num };
+      if (num === 0) delete next[scopedKey];
+      try {
+        localStorage.setItem('edugames_admin_student_extra_v1', JSON.stringify(next));
+      } catch {
+        // ignore quota
+      }
+      return next;
+    });
+  };
+
+  const scopedExtraForLeaderboard = useMemo(() => {
+    const dateScope = dateMode === 'all' ? 'ALL' : dateMode === 'today' ? getTodayLocalDateKey() : selectedDate;
+    const prefix = `${dateScope}::`;
+    const result: Record<string, number> = {};
+    for (const [k, v] of Object.entries(perStudentExtraMap)) {
+      if (k.startsWith(prefix)) {
+        result[k.slice(prefix.length)] = v;
+      }
+    }
+    return result;
+  }, [perStudentExtraMap, dateMode, selectedDate]);
+
+  const satDefaultAutoMax = useMemo(() => {
+    const qs = overview?.customQuestions?.sat_challenge?.questions;
+    if (Array.isArray(qs) && qs.length > 0) {
+      return qs.reduce((acc, q) => acc + Number(q.points ?? 100), 0);
+    }
+    return 1000;
+  }, [overview]);
+
+  const leaderboardData = useMemo(() => {
+    const parsedMax = Number(maximumMarkInput);
+    const parsedExtra = Math.max(0, Number(extraMarkInput) || 0);
+    return buildLeaderboardSummary(
+      overview?.scores ?? [],
+      overview?.answers ?? [],
+      {
+        dateMode,
+        selectedDate,
+        gameFilter,
+        maximumMarkOverride: Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : null,
+        extraMarkMax: parsedExtra,
+        perStudentExtra: scopedExtraForLeaderboard,
+        extraFilter,
+        defaultAutoBaseMax: satDefaultAutoMax,
+      }
+    );
+  }, [
+    overview,
+    dateMode,
+    selectedDate,
+    gameFilter,
+    maximumMarkInput,
+    extraMarkInput,
+    scopedExtraForLeaderboard,
+    extraFilter,
+    satDefaultAutoMax,
+  ]);
+
+  const filteredLiveAssessments = useMemo(() => {
+    const all = overview?.liveAssessments ?? [];
+    if (dateMode === 'all') return all;
+    const targetKey = dateMode === 'today' ? getTodayLocalDateKey() : selectedDate;
+    return all.filter((la) => {
+      const ts = la.finishedAt ?? la.updatedAt ?? la.startedAt;
+      if (!ts) return dateMode === 'today';
+      return (
+        toLocalDateKey(ts) === targetKey ||
+        (dateMode === 'today' && la.status !== 'finished' && la.status !== 'abandoned')
+      );
+    });
+  }, [overview, dateMode, selectedDate]);
+
+  const filteredScores = leaderboardData.filteredScores;
 
   const filteredAnswers = useMemo(() => {
-    if (!overview) return [];
-    return overview.answers.filter((a) => {
-      if (gameFilter !== 'ALL' && a.gameId !== gameFilter) return false;
+    return leaderboardData.filteredAnswers.filter((a) => {
       if (answerFilter === 'CORRECT' && !a.isCorrect) return false;
       if (answerFilter === 'WRONG' && a.isCorrect) return false;
       return true;
     });
-  }, [overview, gameFilter, answerFilter]);
+  }, [leaderboardData.filteredAnswers, answerFilter]);
 
   if (!unlocked) {
     return (
@@ -343,10 +441,290 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
         {/* TAB 1: SCORES & HIGH POINT LEADERS */}
         {activeTab === 'scores' && (
           <div className="space-y-6">
+            {/* Leaderboard Date View, Maximum Mark & Extra Mark Filters */}
+            <div className="rounded-2xl bg-slate-900/95 border border-slate-800 p-4 flex flex-wrap items-end justify-between gap-4">
+              <div className="flex flex-wrap items-end gap-3">
+                {/* Date View Filter */}
+                <div className="space-y-1.5">
+                  <label className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-indigo-300">
+                    <Calendar size={12} /> Date View
+                  </label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDateMode('today');
+                        setSelectedDate(getTodayLocalDateKey());
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider cursor-pointer transition-colors ${
+                        dateMode === 'today'
+                          ? 'bg-indigo-600 text-white shadow'
+                          : 'bg-slate-950 border border-slate-700 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      Today
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDateMode('all')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider cursor-pointer transition-colors ${
+                        dateMode === 'all'
+                          ? 'bg-indigo-600 text-white shadow'
+                          : 'bg-slate-950 border border-slate-700 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      All Dates
+                    </button>
+                    <input
+                      type="date"
+                      aria-label="Filter leaderboard by date"
+                      value={selectedDate}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) return;
+                        setSelectedDate(val);
+                        setDateMode(val === getTodayLocalDateKey() ? 'today' : 'date');
+                      }}
+                      className="px-2.5 py-1 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold text-white focus:outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                </div>
+
+                {/* Maximum Mark (Base Max) */}
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="admin-max-mark"
+                    className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-cyan-300"
+                  >
+                    <Award size={12} /> Maximum Mark
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      id="admin-max-mark"
+                      type="number"
+                      min={1}
+                      placeholder={`Auto (${leaderboardData.baseMax})`}
+                      value={maximumMarkInput}
+                      onChange={(e) => setMaximumMarkInput(e.target.value)}
+                      aria-label="Filter or set maximum mark"
+                      className="w-28 px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold text-white focus:outline-none focus:border-cyan-400"
+                    />
+                    {maximumMarkInput && (
+                      <button
+                        type="button"
+                        onClick={() => setMaximumMarkInput('')}
+                        className="px-2 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-[10px] font-black uppercase text-slate-300 cursor-pointer"
+                      >
+                        Auto
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Extra Mark */}
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="admin-extra-mark"
+                    className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-amber-300"
+                  >
+                    <PlusCircle size={12} /> Extra Mark
+                  </label>
+                  <input
+                    id="admin-extra-mark"
+                    type="number"
+                    min={0}
+                    value={extraMarkInput}
+                    onChange={(e) => setExtraMarkInput(e.target.value)}
+                    aria-label="Set extra mark ceiling"
+                    className="w-24 px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold text-white focus:outline-none focus:border-amber-400"
+                  />
+                </div>
+
+                {/* Extra / Score Range Filter */}
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="admin-extra-filter"
+                    className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-emerald-300"
+                  >
+                    <Filter size={12} /> Extra Filter
+                  </label>
+                  <select
+                    id="admin-extra-filter"
+                    aria-label="Filter leaderboard by extra mark or maximum"
+                    value={extraFilter}
+                    onChange={(e) => setExtraFilter(e.target.value as LeaderboardExtraFilter)}
+                    className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold text-white focus:outline-none focus:border-emerald-400"
+                  >
+                    <option value="ALL">All Students</option>
+                    <option value="WITH_EXTRA">With Extra Marks Only</option>
+                    <option value="WITHIN_MAX">Within Max (&le; Base Max)</option>
+                  </select>
+                </div>
+
+                {/* Game Filter */}
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="admin-game-scope"
+                    className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-slate-400"
+                  >
+                    Game Scope
+                  </label>
+                  <select
+                    id="admin-game-scope"
+                    aria-label="Filter podium and scores by game"
+                    value={gameFilter}
+                    onChange={(e) => setGameFilter(e.target.value)}
+                    className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold text-white"
+                  >
+                    <option value="ALL">All Games</option>
+                    {ALL_GAME_IDS.map((gid) => (
+                      <option key={gid} value={gid}>
+                        {GAME_LABELS[gid]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="text-right text-[11px] text-slate-400 font-semibold">
+                <div className="text-white font-black uppercase tracking-wider text-[10px]">
+                  {dateMode === 'today'
+                    ? `Today (${selectedDate})`
+                    : dateMode === 'date'
+                    ? `Date: ${selectedDate}`
+                    : 'All Dates Cumulative'}
+                </div>
+                <div>
+                  Total Max: <span className="text-cyan-300 font-bold">{leaderboardData.totalMax} pts</span>
+                  {leaderboardData.extraMarkMax > 0 && (
+                    <span className="text-amber-300"> ({leaderboardData.baseMax} + {leaderboardData.extraMarkMax})</span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* TOP PERFORMERS PODIUM (Reference Design) */}
+            <div className="rounded-3xl bg-[#0c0d1b] border border-slate-800/90 p-5 sm:p-8 shadow-2xl space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-base sm:text-lg font-black tracking-tight text-white flex items-center gap-2.5">
+                  <Trophy size={18} className="text-amber-400 shrink-0" />
+                  <span>Top Performers Podium</span>
+                </h2>
+                <p className="text-xs font-semibold text-slate-400">
+                  Ranked by Cumulative Score • Base Max: {leaderboardData.baseMax} Points
+                  {leaderboardData.extraMarkMax > 0 ? ` • Extra Max: +${leaderboardData.extraMarkMax}` : ''}
+                </p>
+              </div>
+
+              {leaderboardData.leaderboard.length === 0 ? (
+                <div className="py-10 rounded-2xl border border-dashed border-slate-800 text-center space-y-2">
+                  <Sparkles size={22} className="mx-auto text-indigo-400" />
+                  <p className="text-sm font-bold text-slate-300">
+                    No completed leaderboard scores recorded for{' '}
+                    {dateMode === 'today' ? `today (${selectedDate})` : dateMode === 'date' ? selectedDate : 'this filter'}.
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Complete any game today or switch Date View to another date / All Dates.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 items-end gap-3 sm:gap-8 max-w-3xl mx-auto pt-4 pb-1">
+                  {([
+                    { rank: 2 as const, entry: leaderboardData.podiumTop3[1] as AdminLeaderboardEntry | null },
+                    { rank: 1 as const, entry: leaderboardData.podiumTop3[0] as AdminLeaderboardEntry | null },
+                    { rank: 3 as const, entry: leaderboardData.podiumTop3[2] as AdminLeaderboardEntry | null },
+                  ]).map(({ rank, entry }) => {
+                    const isFirst = rank === 1;
+                    const isSecond = rank === 2;
+                    const avatarStyle = isFirst
+                      ? 'w-16 h-16 sm:w-20 sm:h-20 bg-gradient-to-br from-violet-500 to-purple-600 ring-2 ring-amber-400 shadow-[0_0_24px_rgba(251,191,36,0.45)] text-xl sm:text-2xl'
+                      : isSecond
+                      ? 'w-14 h-14 sm:w-16 sm:h-16 bg-gradient-to-br from-teal-500 to-emerald-600 ring-2 ring-slate-200 shadow-[0_0_18px_rgba(20,184,166,0.35)] text-lg sm:text-xl'
+                      : 'w-14 h-14 sm:w-16 sm:h-16 bg-gradient-to-br from-orange-600 to-amber-700 ring-2 ring-orange-400 shadow-[0_0_18px_rgba(234,88,12,0.35)] text-lg sm:text-xl';
+                    const medalStyle = isFirst
+                      ? 'bg-amber-400 text-slate-950'
+                      : isSecond
+                      ? 'bg-slate-200 text-slate-950'
+                      : 'bg-amber-600 text-white';
+                    const pedestalHeight = isFirst
+                      ? 'h-24 sm:h-28'
+                      : isSecond
+                      ? 'h-16 sm:h-20'
+                      : 'h-12 sm:h-16';
+
+                    return (
+                      <div key={rank} className="flex flex-col items-center min-w-0">
+                        {isFirst && (
+                          <Crown
+                            size={20}
+                            className="text-amber-400 fill-amber-400/30 mb-1.5 drop-shadow-[0_0_8px_rgba(251,191,36,0.7)]"
+                          />
+                        )}
+
+                        {entry ? (
+                          <>
+                            <div className="relative flex items-center justify-center mb-3">
+                              <div
+                                className={`rounded-full flex items-center justify-center font-black text-white select-none ${avatarStyle}`}
+                              >
+                                {entry.initials}
+                              </div>
+                              <span
+                                className={`absolute -bottom-1.5 w-5 h-5 rounded-full text-[10px] font-black flex items-center justify-center ring-2 ring-[#0c0d1b] ${medalStyle}`}
+                              >
+                                {rank}
+                              </span>
+                            </div>
+
+                            <p className="text-[11px] sm:text-sm font-black text-white text-center truncate max-w-full px-1">
+                              {entry.studentName}
+                            </p>
+
+                            <div className="mt-1 inline-flex items-center gap-1 px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full bg-[#1a2210] border border-lime-500/40 text-lime-300 text-[10px] sm:text-xs font-black">
+                              <Zap size={11} className="text-lime-400 fill-lime-400 shrink-0" />
+                              <span>{entry.cumulativeScore} pts</span>
+                            </div>
+
+                            <p className="mt-1.5 text-[10px] sm:text-[11px] font-semibold text-slate-400 text-center">
+                              Base: {entry.baseScore}/{leaderboardData.totalMax} ({entry.percentage.toFixed(1)}%)
+                              {entry.extraScore > 0 ? ` +${entry.extraScore}` : ''}
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            <div className="w-14 h-14 rounded-full border-2 border-dashed border-slate-700 flex items-center justify-center text-xs font-bold text-slate-600 mb-3">
+                              #{rank}
+                            </div>
+                            <p className="text-xs font-bold text-slate-600 mb-4">—</p>
+                          </>
+                        )}
+
+                        <div
+                          className={`mt-2 w-full max-w-[210px] ${pedestalHeight} rounded-2xl bg-gradient-to-b from-[#665ff5] to-[#4e46e5] border border-indigo-400/30 shadow-[0_8px_24px_rgba(79,70,229,0.35)] px-3 pt-2 pb-2.5 flex flex-col items-center justify-between`}
+                        >
+                          <span className="text-2xl sm:text-4xl font-black text-white leading-none my-auto">
+                            {rank}
+                          </span>
+                          <div className="w-full h-1 rounded-full bg-white/20 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-white transition-all duration-500"
+                              style={{
+                                width: `${entry ? Math.min(100, Math.max(6, entry.percentage)) : 0}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             {/* Top Scorer Per Game */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {ALL_GAME_IDS.map((gid) => {
-                const top = overview?.topByGame?.[gid];
+                const top = leaderboardData.topByGame[gid];
                 return (
                   <div
                     key={gid}
@@ -375,7 +753,7 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
                   <Users size={16} className="text-emerald-400" /> Live Assessment Monitoring
                 </h2>
                 <span className="text-xs text-slate-400">
-                  {(overview?.liveAssessments ?? []).length} Active / Recent Students
+                  {filteredLiveAssessments.length} Active / Recent Students
                 </span>
               </div>
               <div className="overflow-x-auto">
@@ -393,14 +771,14 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
                     </tr>
                   </thead>
                   <tbody>
-                    {(overview?.liveAssessments ?? []).length === 0 ? (
+                    {filteredLiveAssessments.length === 0 ? (
                       <tr>
                         <td colSpan={8} className="py-6 text-center text-slate-500">
-                          No active or completed multiplayer assessment sessions yet.
+                          No active or completed multiplayer assessment sessions for this date yet.
                         </td>
                       </tr>
                     ) : (
-                      (overview?.liveAssessments ?? []).slice(0, 60).map((la) => (
+                      filteredLiveAssessments.slice(0, 60).map((la) => (
                         <tr key={la.key} className="border-b border-slate-800/60 hover:bg-slate-800/30">
                           <td className="py-2 pr-3">
                             <p className="font-bold text-white">{la.studentName}</p>
@@ -475,7 +853,7 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
                   <Users size={16} className="text-cyan-400" /> Member Leaderboard
                 </h2>
                 <span className="text-xs text-slate-400">
-                  {overview?.members.length ?? 0} Members Recorded
+                  {leaderboardData.leaderboard.length} Members Recorded
                 </span>
               </div>
               <div className="overflow-x-auto">
@@ -484,26 +862,49 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
                     <tr className="border-b border-slate-800 text-slate-400 uppercase text-[10px] tracking-wider">
                       <th className="py-2.5 pr-4">Rank</th>
                       <th className="py-2.5 pr-4">Member</th>
+                      <th className="py-2.5 pr-4">Base Score</th>
+                      <th className="py-2.5 pr-4">Extra Mark</th>
+                      <th className="py-2.5 pr-4">Cumulative</th>
                       <th className="py-2.5 pr-4">Highest Score</th>
-                      <th className="py-2.5 pr-4">Total Points</th>
                       <th className="py-2.5 pr-4">Games Played</th>
                       <th className="py-2.5">Correct Answers</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {(overview?.members ?? []).length === 0 ? (
+                    {leaderboardData.leaderboard.length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="py-6 text-center text-slate-500">
-                          No member scores recorded yet. Play any game to populate live scores.
+                        <td colSpan={8} className="py-6 text-center text-slate-500">
+                          No member scores recorded for the selected date filter yet.
                         </td>
                       </tr>
                     ) : (
-                      (overview?.members ?? []).map((m, i) => (
+                      leaderboardData.leaderboard.map((m, i) => (
                         <tr key={m.key} className="border-b border-slate-800/60 hover:bg-slate-800/30">
                           <td className="py-2.5 pr-4 font-black text-amber-300">#{i + 1}</td>
-                          <td className="py-2.5 pr-4 font-bold text-white">{m.studentName}</td>
+                          <td className="py-2.5 pr-4 font-bold text-white flex items-center gap-2">
+                            <span className="w-6 h-6 rounded-full bg-indigo-600/40 border border-indigo-400/40 text-[10px] font-black flex items-center justify-center shrink-0">
+                              {m.initials}
+                            </span>
+                            <span>{m.studentName}</span>
+                          </td>
+                          <td className="py-2.5 pr-4 font-bold text-slate-200">{m.baseScore}</td>
+                          <td className="py-2.5 pr-4">
+                            <input
+                              type="number"
+                              min={0}
+                              value={m.extraScore}
+                              onChange={(e) => updateStudentExtraMark(m.key, e.target.value)}
+                              aria-label={`Extra marks for ${m.studentName}`}
+                              className="w-16 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-bold text-amber-300 focus:outline-none focus:border-amber-400"
+                            />
+                          </td>
+                          <td className="py-2.5 pr-4 font-black text-cyan-300">
+                            {m.cumulativeScore}{' '}
+                            <span className="text-[10px] text-slate-400 font-semibold">
+                              ({m.percentage.toFixed(1)}%)
+                            </span>
+                          </td>
                           <td className="py-2.5 pr-4 font-black text-emerald-300">{m.highestScore}</td>
-                          <td className="py-2.5 pr-4 font-bold text-cyan-300">{m.totalPoints}</td>
                           <td className="py-2.5 pr-4 text-slate-300">{m.gamesPlayed}</td>
                           <td className="py-2.5 text-slate-300">
                             {m.correctAnswers} / {m.totalAnswers}
