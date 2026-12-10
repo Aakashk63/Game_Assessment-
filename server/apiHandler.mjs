@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseQuestionsFromDocxBuffer } from './docxParser.mjs';
+import { handleWordPuzzleRequest } from './wordPuzzleHandler.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const LOCAL_STORE_PATH = process.env.VERCEL
@@ -317,6 +318,15 @@ export async function handleApiRequest(req, res) {
   const usingSupabase = Boolean(getSupabaseConfig());
 
   try {
+    if (path.startsWith('/api/word-puzzle')) {
+      return await handleWordPuzzleRequest(req, res, {
+        path,
+        readJsonBody,
+        sendJson,
+        getSupabaseConfig,
+      });
+    }
+
     if (req.method === 'GET' && path === '/api/health') {
       sendJson(res, 200, {
         ok: true,

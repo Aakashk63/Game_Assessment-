@@ -51,6 +51,9 @@ const SatMultiplayerGame = lazy(() =>
 const BirdStrikeGame = lazy(() =>
   import('./components/BirdStrikeGame').then((m) => ({ default: m.BirdStrikeGame }))
 );
+const WordPuzzleGame = lazy(() =>
+  import('./components/WordPuzzleGame').then((m) => ({ default: m.WordPuzzleGame }))
+);
 const AdminPanel = lazy(() =>
   import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel }))
 );
@@ -62,6 +65,7 @@ const GAME_ROUTE_MAP: Record<string, GameId> = {
   '/color-burst': 'color_burst',
   '/sat-challenge': 'sat_challenge',
   '/bird-strike': 'bird_strike',
+  '/word-puzzle': 'word_puzzle',
 };
 
 const GAME_TO_PATH: Record<GameId, string> = {
@@ -71,6 +75,7 @@ const GAME_TO_PATH: Record<GameId, string> = {
   color_burst: '/color-burst',
   sat_challenge: '/sat-challenge',
   bird_strike: '/bird-strike',
+  word_puzzle: '/word-puzzle',
 };
 
 function getPathForScreen(screen: Screen, gameId: GameId | null): string {
@@ -99,6 +104,8 @@ function getPathForScreen(screen: Screen, gameId: GameId | null): string {
     case Screen.BIRD_STRIKE_LOBBY:
     case Screen.BIRD_STRIKE_GAME:
       return '/bird-strike';
+    case Screen.WORD_PUZZLE:
+      return '/word-puzzle';
     case Screen.PLAYER_REGISTRATION:
     case Screen.GAME_INSTRUCTIONS:
       return gameId ? GAME_TO_PATH[gameId] : '/homepage';
@@ -149,6 +156,8 @@ function resolveScreenForActiveSession(session: PlayerSession): Screen {
       return session.roomId ? Screen.SAT_MULTIPLAYER_GAME : Screen.SAT_MULTIPLAYER_LOBBY;
     case 'bird_strike':
       return session.roomId ? Screen.BIRD_STRIKE_GAME : Screen.BIRD_STRIKE_LOBBY;
+    case 'word_puzzle':
+      return Screen.WORD_PUZZLE;
     case 'tug_of_war':
       return Screen.TUG_CURRICULUM;
     case 'online_tug':
@@ -360,6 +369,9 @@ export function App() {
       case 'bird_strike':
         setScreen(Screen.BIRD_STRIKE_LOBBY);
         break;
+      case 'word_puzzle':
+        setScreen(Screen.WORD_PUZZLE);
+        break;
     }
   };
 
@@ -433,6 +445,7 @@ export function App() {
             onSelectColorBurst={() => startRegistrationForGame('color_burst')}
             onSelectSatChallenge={() => startRegistrationForGame('sat_challenge')}
             onSelectBirdStrike={() => startRegistrationForGame('bird_strike')}
+            onSelectWordPuzzle={() => startRegistrationForGame('word_puzzle')}
           />
         )}
 
@@ -656,6 +669,18 @@ export function App() {
             registeredName={activeSession?.studentName || 'Player'}
             onBack={returnToDashboard}
           />
+        )}
+
+        {screen === Screen.WORD_PUZZLE && activeSession && (
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center bg-slate-50 text-sm font-black uppercase tracking-widest text-indigo-600">
+                Loading System Design Word Puzzle...
+              </div>
+            }
+          >
+            <WordPuzzleGame session={activeSession} onExit={returnToDashboard} />
+          </Suspense>
         )}
 
         {screen === Screen.ADMIN_PANEL && (

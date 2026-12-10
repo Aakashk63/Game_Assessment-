@@ -15,6 +15,7 @@ export const Screen = {
   SAT_MULTIPLAYER_GAME: 'SAT_MULTIPLAYER_GAME',
   BIRD_STRIKE_LOBBY: 'BIRD_STRIKE_LOBBY',
   BIRD_STRIKE_GAME: 'BIRD_STRIKE_GAME',
+  WORD_PUZZLE: 'WORD_PUZZLE',
   ADMIN_PANEL: 'ADMIN_PANEL',
 } as const;
 export type Screen = (typeof Screen)[keyof typeof Screen];
@@ -38,7 +39,8 @@ export type GameId =
   | 'memory_arena'
   | 'color_burst'
   | 'sat_challenge'
-  | 'bird_strike';
+  | 'bird_strike'
+  | 'word_puzzle';
 
 export type CharacterId = 'nova' | 'kael' | 'zuri';
 export type CharacterAnimationState =

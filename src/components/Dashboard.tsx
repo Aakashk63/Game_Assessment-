@@ -1,4 +1,4 @@
-import { Compass, Crosshair, Sparkles } from 'lucide-react';
+import { Compass, Crosshair, Puzzle, Sparkles } from 'lucide-react';
 
 interface DashboardProps {
   onSelectTugOfWar: () => void;
@@ -7,6 +7,7 @@ interface DashboardProps {
   onSelectColorBurst: () => void;
   onSelectSatChallenge: () => void;
   onSelectBirdStrike: () => void;
+  onSelectWordPuzzle: () => void;
 }
 
 export function Dashboard({
@@ -16,6 +17,7 @@ export function Dashboard({
   onSelectColorBurst: _onSelectColorBurst,
   onSelectSatChallenge,
   onSelectBirdStrike,
+  onSelectWordPuzzle,
 }: DashboardProps) {
   const cardBase =
     'group relative min-h-[210px] sm:h-[290px] rounded-[2rem] overflow-hidden shadow-xl cursor-pointer hover:-translate-y-2 hover:shadow-2xl transition-all duration-500 border-4 border-white flex flex-col items-center justify-center text-center p-6';
@@ -35,7 +37,7 @@ export function Dashboard({
         </p>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5 md:gap-6 w-full max-w-[1140px] px-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5 md:gap-6 w-full max-w-[1280px] px-4">
         <button
           type="button"
           onClick={onSelectTugOfWar}
@@ -91,6 +93,26 @@ export function Dashboard({
           </h3>
           <p className="mt-1.5 text-amber-100 text-[9px] font-bold uppercase tracking-wide">
             SAT Slingshot Battle
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={onSelectWordPuzzle}
+          data-testid="dashboard-word-puzzle-card"
+          className={`${cardBase} bg-gradient-to-br from-[#0f172a] via-indigo-700 to-violet-600 text-white`}
+        >
+          <div className="absolute top-4 left-4 bg-white/20 backdrop-blur-md px-3 py-1 rounded-full border border-white/20">
+            <span className="text-[9px] font-black text-white uppercase tracking-widest">20s Challenge</span>
+          </div>
+          <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center mb-4 border border-white/20 shadow-inner group-hover:scale-110 transition-transform">
+            <Puzzle size={32} />
+          </div>
+          <h3 className="text-lg md:text-xl font-black tracking-tight uppercase leading-tight">
+            Word Puzzle Challenge
+          </h3>
+          <p className="mt-1.5 text-indigo-100 text-[9px] font-bold uppercase tracking-wide">
+            System Design · 20s Timer
           </p>
         </button>
       </div>

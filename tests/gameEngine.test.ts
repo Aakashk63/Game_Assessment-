@@ -54,6 +54,21 @@ import {
   validateLaunchPermission,
 } from '../src/engine/birdBattleEngine.ts';
 import {
+  SYSTEM_DESIGN_CATEGORIES,
+  buildPuzzleBoxes,
+  isPuzzleAnswerMatch,
+  normalizePuzzleAnswer,
+  normalizeSystemDesignCategory,
+  pickSingleRevealedIndex,
+  validateWordPuzzleDraft,
+} from '../src/engine/wordPuzzleEngine.ts';
+import {
+  parseCsvText,
+  parseUploadedWordPuzzleFile,
+  validateAndTransformWordPuzzleRows,
+} from '../server/wordPuzzleFileParser.mjs';
+import { deflateRawSync } from 'node:zlib';
+import {
   BLUE_SLINGSHOT_ORIGIN,
   BirdPhysicsSimulation,
   createInitialFortressBlocks,
@@ -1149,4 +1164,133 @@ test('adminLeaderboardEngine calculates podium by today date with date, maximum 
     withinMaxRes.leaderboard.map((e) => e.studentName),
     ['GAUSHIK RAM.R', 'A.K.Shahana']
   );
+});
+
+function createMinimalZip(entries: Array<{ name: string; content: string }>): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const rawBuf = Buffer.from(entry.content, 'utf8');
+    const compBuf = deflateRawSync(rawBuf);
+
+    const lfh = Buffer.alloc(30 + nameBuf.length);
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(20, 4);
+    lfh.writeUInt16LE(0, 6);
+    lfh.writeUInt16LE(8, 8);
+    lfh.writeUInt32LE(compBuf.length, 18);
+    lfh.writeUInt32LE(rawBuf.length, 22);
+    lfh.writeUInt16LE(nameBuf.length, 26);
+    lfh.writeUInt16LE(0, 28);
+    nameBuf.copy(lfh, 30);
+
+    const cdfh = Buffer.alloc(46 + nameBuf.length);
+    cdfh.writeUInt32LE(0x02014b50, 0);
+    cdfh.writeUInt16LE(20, 4);
+    cdfh.writeUInt16LE(20, 6);
+    cdfh.writeUInt16LE(8, 10);
+    cdfh.writeUInt32LE(compBuf.length, 20);
+    cdfh.writeUInt32LE(rawBuf.length, 24);
+    cdfh.writeUInt16LE(nameBuf.length, 28);
+    cdfh.writeUInt32LE(offset, 42);
+    nameBuf.copy(cdfh, 46);
+
+    localParts.push(lfh, compBuf);
+    centralParts.push(cdfh);
+    offset += lfh.length + compBuf.length;
+  }
+
+  const centralDir = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDir.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+
+  return Buffer.concat([...localParts, centralDir, eocd]);
+}
+
+test('wordPuzzleEngine enforces 18 System Design categories, single revealed clue letter, spaces, and validation', () => {
+  assert.equal(SYSTEM_DESIGN_CATEGORIES.length, 18);
+  assert.equal(normalizeSystemDesignCategory('Networking', 'DNS'), 'DNS');
+  assert.equal(normalizeSystemDesignCategory('Load Balancing'), 'Load Balancing');
+
+  // Single revealed clue letter on multi-word answers (never reveals space, never reveals > 1 char)
+  for (let probe = 0; probe < 10; probe += 1) {
+    const idx = pickSingleRevealedIndex('LOAD   balancing', () => probe / 10);
+    assert.notEqual(normalizePuzzleAnswer('LOAD   balancing')[idx], ' ');
+    const boxes = buildPuzzleBoxes('LOAD balancing', idx);
+    assert.equal(boxes.length, 'LOAD BALANCING'.length);
+    const revealed = boxes.filter((b) => b.revealed);
+    assert.equal(revealed.length, 1);
+    assert.equal(boxes[4].isSpace, true);
+    assert.equal(boxes[4].revealed, false);
+  }
+
+  // Case & whitespace trimming validation
+  assert.equal(isPuzzleAnswerMatch('  client  ', 'CLIENT'), true);
+  assert.equal(isPuzzleAnswerMatch('  load   balancing ', 'LOAD BALANCING'), true);
+  assert.equal(isPuzzleAnswerMatch('SERVER', 'CLIENT'), false);
+
+  const badDraft = validateWordPuzzleDraft({
+    question: 'Hi?',
+    answer: 'A',
+    category: 'Unknown',
+    difficulty: 'Extreme',
+    points: -5,
+  });
+  assert.equal(badDraft.valid, false);
+});
+
+test('wordPuzzleFileParser validates CSV & Excel (.xlsx), rejects invalid rows, and detects duplicates', () => {
+  const csvSample = [
+    'question,answer,category,difficulty,points',
+    '"Which service converts domain names into IP addresses?","DNS","Networking","Easy",10',
+    '"Which technique distributes incoming traffic across servers?","LOAD BALANCING","Load Balancing","Medium",10',
+    '"Which technique distributes incoming traffic across servers?","load balancing","Load Balancing","Medium",10',
+    '"Bad?","X","Caching","Easy",10',
+  ].join('\n');
+
+  const csvRows = parseCsvText(csvSample);
+  const csvRes = validateAndTransformWordPuzzleRows(csvRows);
+  assert.equal(csvRes.ok, true);
+  assert.equal(csvRes.validRows.length, 2);
+  assert.equal(csvRes.duplicateInFileCount, 1);
+  assert.equal(csvRes.failedRows.length, 2);
+
+  // Build real in-memory .xlsx ZIP binary and parse end-to-end
+  const sharedStringsXml = `<?xml version="1.0" encoding="UTF-8"?>
+    <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <si><t>question</t></si><si><t>answer</t></si><si><t>category</t></si><si><t>difficulty</t></si><si><t>points</t></si>
+      <si><t>Which mechanism stores frequently accessed data temporarily?</t></si><si><t>CACHING</t></si><si><t>Caching</t></si><si><t>Easy</t></si>
+    </sst>`;
+  const sheet1Xml = `<?xml version="1.0" encoding="UTF-8"?>
+    <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <sheetData>
+        <row r="1">
+          <c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c><c r="E1" t="s"><v>4</v></c>
+        </row>
+        <row r="2">
+          <c r="A2" t="s"><v>5</v></c><c r="B2" t="s"><v>6</v></c><c r="C2" t="s"><v>7</v></c><c r="D2" t="s"><v>8</v></c><c r="E2"><v>15</v></c>
+        </row>
+      </sheetData>
+    </worksheet>`;
+  const xlsxBuf = createMinimalZip([
+    { name: 'xl/sharedStrings.xml', content: sharedStringsXml },
+    { name: 'xl/worksheets/sheet1.xml', content: sheet1Xml },
+  ]);
+
+  const xlsxRes = parseUploadedWordPuzzleFile({
+    fileName: 'system-design.xlsx',
+    base64Data: xlsxBuf.toString('base64'),
+  });
+  assert.equal(xlsxRes.ok, true);
+  assert.equal(xlsxRes.validRows.length, 1);
+  assert.equal(xlsxRes.validRows[0].answer, 'CACHING');
+  assert.equal(xlsxRes.validRows[0].category, 'Caching');
+  assert.equal(xlsxRes.validRows[0].points, 15);
 });

@@ -123,6 +123,21 @@ export const GAME_META: Record<
       'Demolish the opponent fortress completely (0% health) or survive Q5 with higher structural integrity to win.',
     ],
   },
+  word_puzzle: {
+    title: 'Word Puzzle Challenge',
+    subtitle: 'System Design · 20 Seconds Per Puzzle',
+    badge: '20s Challenge',
+    accentBg: 'from-indigo-600 via-violet-600 to-purple-700',
+    accentBorder: 'border-indigo-200',
+    accentText: 'text-indigo-600',
+    buttonBg: 'bg-indigo-600 hover:bg-indigo-700',
+    requiresCharacterSelection: false,
+    instructions: [
+      'Read each System Design definition or scenario carefully and inspect the empty letter boxes.',
+      'Only one clue letter is randomly revealed in its exact position—type the full term before the 20-second timer ends.',
+      'You can retry wrong guesses while time remains; once time expires or you answer correctly, your result locks cleanly.',
+    ],
+  },
 };
 
 export function validatePlayerName(raw: string): NameValidationResult {

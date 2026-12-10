@@ -9,6 +9,7 @@ import {
   Filter,
   Lock,
   PlusCircle,
+  Puzzle,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -34,6 +35,7 @@ import {
 } from '../engine/adminLeaderboardEngine';
 import { apiService, type AdminOverviewData } from '../services/apiService';
 import type { QuestionBankGameId } from '../services/questionBankService';
+import { WordPuzzleManager } from './WordPuzzleManager';
 import type { GameId } from '../types/game';
 
 interface AdminPanelProps {
@@ -47,6 +49,7 @@ const GAME_LABELS: Record<GameId, string> = {
   color_burst: 'Color Burst',
   sat_challenge: 'SAT Challenge',
   bird_strike: 'Bird Strike',
+  word_puzzle: 'Word Puzzle',
 };
 
 const ALL_GAME_IDS: GameId[] = [
@@ -79,10 +82,16 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
       return false;
     }
   });
-  const [passcode, setPasscode] = useState('');
+  const [passcode, setPasscode] = useState(() => {
+    try {
+      return sessionStorage.getItem('edugames_admin_code') || '';
+    } catch {
+      return '';
+    }
+  });
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'scores' | 'answers' | 'questions'>('scores');
+  const [activeTab, setActiveTab] = useState<'scores' | 'answers' | 'questions' | 'word_puzzle'>('scores');
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -165,9 +174,11 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
     if (val === 'ADMIN2026' || val === 'DEMO2026') {
       try {
         sessionStorage.setItem('edugames_admin_unlocked', '1');
+        sessionStorage.setItem('edugames_admin_code', val);
       } catch {
         // ignore
       }
+      setPasscode(val);
       setUnlocked(true);
       setAuthError(null);
     } else {
@@ -449,6 +460,18 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
             }`}
           >
             <Upload size={15} /> Upload Questions (.docx)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('word_puzzle')}
+            data-testid="admin-tab-word-puzzle"
+            className={`px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 cursor-pointer ${
+              activeTab === 'word_puzzle'
+                ? 'bg-indigo-600 text-white shadow-lg'
+                : 'bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            <Puzzle size={15} /> Word Puzzle Question Manager
           </button>
         </div>
 
@@ -1384,6 +1407,11 @@ Answer: B`}
               })}
             </div>
           </div>
+        )}
+
+        {/* TAB 4: ISOLATED WORD PUZZLE QUESTION MANAGER */}
+        {activeTab === 'word_puzzle' && (
+          <WordPuzzleManager passcode={passcode || 'ADMIN2026'} />
         )}
       </div>
     </div>
