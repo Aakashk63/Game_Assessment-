@@ -10,6 +10,7 @@ export interface StartWordPuzzleSessionResponse {
   sessionId: string;
   playerId: string;
   studentName: string;
+  timerSeconds?: number;
   totalQuestions: number;
   questionsAttempted: number;
   correctAnswers: number;
@@ -36,6 +37,7 @@ export interface SubmitWordPuzzleAnswerResponse {
 
 export interface AdminWordPuzzleListResponse {
   questions: WordPuzzleQuestionAdmin[];
+  timerSeconds?: number;
   summary: {
     total: number;
     active: number;
@@ -97,6 +99,11 @@ function adminHeaders(passcode: string): Record<string, string> {
 }
 
 export const wordPuzzleService = {
+  async getSettings(): Promise<{ timerSeconds: number }> {
+    const res = await fetch(apiUrl('/api/word-puzzle/settings'), { method: 'GET' });
+    return parseJsonOrThrow<{ timerSeconds: number }>(res);
+  },
+
   async startSession(params: {
     sessionId: string;
     playerId: string;
@@ -218,5 +225,14 @@ export const wordPuzzleService = {
       body: JSON.stringify({ rows }),
     });
     return parseJsonOrThrow<ImportWordPuzzleResponse>(res);
+  },
+
+  async adminUpdateTimer(passcode: string, timerSeconds: number): Promise<{ timerSeconds: number }> {
+    const res = await fetch(apiUrl('/api/word-puzzle/admin/settings'), {
+      method: 'PUT',
+      headers: adminHeaders(passcode),
+      body: JSON.stringify({ timerSeconds }),
+    });
+    return parseJsonOrThrow<{ timerSeconds: number }>(res);
   },
 };

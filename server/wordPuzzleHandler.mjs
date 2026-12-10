@@ -164,9 +164,18 @@ function createSeedStore() {
   return {
     nextQuestionId: questions.length + 1,
     questions,
+    settings: {
+      timerSeconds: 20,
+    },
     sessions: {},
     responses: {},
   };
+}
+
+function clampTimerSeconds(val) {
+  const n = Math.round(Number(val));
+  if (!Number.isFinite(n)) return 20;
+  return Math.max(5, Math.min(300, n));
 }
 
 function loadStore() {
@@ -185,6 +194,9 @@ function loadStore() {
     return {
       nextQuestionId: Number(parsed.nextQuestionId || parsed.questions.length + 1),
       questions: parsed.questions,
+      settings: {
+        timerSeconds: clampTimerSeconds(parsed.settings?.timerSeconds ?? 20),
+      },
       sessions: parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {},
       responses: parsed.responses && typeof parsed.responses === 'object' ? parsed.responses : {},
     };
@@ -360,6 +372,17 @@ export async function handleWordPuzzleRequest(req, res, helpers) {
     return true;
   }
 
+  if (req.method === 'GET' && path === '/api/word-puzzle/settings') {
+    const rpc = await trySupabaseRpc(cfg, 'get_word_puzzle_settings', {});
+    if (!rpc.unavailable && rpc.ok) {
+      sendJson(res, 200, { timerSeconds: clampTimerSeconds(rpc.data?.timerSeconds ?? 20), storage: 'supabase' });
+      return true;
+    }
+    const store = loadStore();
+    sendJson(res, 200, { timerSeconds: store.settings.timerSeconds, storage: 'local' });
+    return true;
+  }
+
   // -------------------- ADMIN ROUTES --------------------
   if (path.startsWith('/api/word-puzzle/admin/')) {
     const adminCode = checkAdminPasscode(req);
@@ -384,6 +407,7 @@ export async function handleWordPuzzleRequest(req, res, helpers) {
       const activeCount = sorted.filter((q) => q.isActive).length;
       sendJson(res, 200, {
         questions: sorted,
+        timerSeconds: store.settings.timerSeconds,
         summary: {
           total: sorted.length,
           active: activeCount,
@@ -392,6 +416,34 @@ export async function handleWordPuzzleRequest(req, res, helpers) {
         storage: 'local',
         categories: SYSTEM_DESIGN_CATEGORIES,
       });
+      return true;
+    }
+
+    if ((req.method === 'PUT' || req.method === 'POST') && path === '/api/word-puzzle/admin/settings') {
+      const body = await readJsonBody(req);
+      const rawTimer = Number(body.timerSeconds);
+      if (!Number.isInteger(rawTimer) || rawTimer < 5 || rawTimer > 300) {
+        sendJson(res, 400, { error: 'Timer seconds must be a whole number between 5 and 300 seconds.' });
+        return true;
+      }
+
+      const rpc = await trySupabaseRpc(cfg, 'admin_set_word_puzzle_timer', {
+        p_admin_code: adminCode,
+        p_timer_seconds: rawTimer,
+      });
+      if (!rpc.unavailable) {
+        if (!rpc.ok) {
+          sendJson(res, rpc.status || 400, { error: rpc.error });
+          return true;
+        }
+        sendJson(res, 200, { timerSeconds: clampTimerSeconds(rpc.data?.timerSeconds ?? rawTimer), storage: 'supabase' });
+        return true;
+      }
+
+      const store = loadStore();
+      store.settings.timerSeconds = rawTimer;
+      saveStore(store);
+      sendJson(res, 200, { timerSeconds: rawTimer, storage: 'local' });
       return true;
     }
 
@@ -714,6 +766,7 @@ export async function handleWordPuzzleRequest(req, res, helpers) {
         studentName,
         questionIds: picked.map((q) => q.id),
         revealedIndices,
+        timerSeconds: store.settings.timerSeconds,
         totalQuestions: picked.length,
         startedAt: new Date().toISOString(),
         completedAt: null,
@@ -734,6 +787,7 @@ export async function handleWordPuzzleRequest(req, res, helpers) {
       sessionId: session.sessionId,
       playerId: session.playerId,
       studentName: session.studentName,
+      timerSeconds: clampTimerSeconds(session.timerSeconds ?? store.settings.timerSeconds),
       ...summary,
       questions,
       completedQuestionIds: sessionResponses.filter((r) => r.isLocked).map((r) => r.questionId),
@@ -804,9 +858,10 @@ export async function handleWordPuzzleRequest(req, res, helpers) {
       return true;
     }
 
-    const forcedTimeout = mode === 'timeout' || timeTakenSeconds > 20;
+    const limitSec = clampTimerSeconds(session.timerSeconds ?? store.settings.timerSeconds);
+    const forcedTimeout = mode === 'timeout' || timeTakenSeconds > limitSec;
     const cleanSub = normalizePuzzleAnswer(submittedAnswer);
-    const clampedTime = Math.max(0, Math.min(20, Math.round(Number.isFinite(timeTakenSeconds) ? timeTakenSeconds : 0)));
+    const clampedTime = Math.max(0, Math.min(limitSec, Math.round(Number.isFinite(timeTakenSeconds) ? timeTakenSeconds : 0)));
     const authAnswer = normalizePuzzleAnswer(q.answer);
     let isCorrect = false;
     let isUnanswered = false;
@@ -836,7 +891,7 @@ export async function handleWordPuzzleRequest(req, res, helpers) {
         isUnanswered,
         isLocked: true,
         attemptCount: existing?.attemptCount || 1,
-        timeTakenSeconds: 20,
+        timeTakenSeconds: limitSec,
         pointsEarned: 0,
         completedAt: new Date().toISOString(),
       };

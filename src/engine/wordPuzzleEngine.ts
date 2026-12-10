@@ -22,7 +22,24 @@ export const SYSTEM_DESIGN_CATEGORIES = [
 export type SystemDesignCategory = (typeof SYSTEM_DESIGN_CATEGORIES)[number];
 export type WordPuzzleDifficulty = 'Easy' | 'Medium' | 'Hard';
 
+export const MIN_WORD_PUZZLE_TIMER_SECONDS = 5;
+export const MAX_WORD_PUZZLE_TIMER_SECONDS = 300;
 export const WORD_PUZZLE_TIME_LIMIT_SECONDS = 20;
+
+export function validateWordPuzzleTimer(raw: number | string): {
+  valid: boolean;
+  seconds?: number;
+  error?: string;
+} {
+  const seconds = Number(raw);
+  if (!Number.isInteger(seconds) || seconds < MIN_WORD_PUZZLE_TIMER_SECONDS || seconds > MAX_WORD_PUZZLE_TIMER_SECONDS) {
+    return {
+      valid: false,
+      error: `Timer must be a whole number between ${MIN_WORD_PUZZLE_TIMER_SECONDS} and ${MAX_WORD_PUZZLE_TIMER_SECONDS} seconds.`,
+    };
+  }
+  return { valid: true, seconds };
+}
 
 export interface WordPuzzleBox {
   index: number;

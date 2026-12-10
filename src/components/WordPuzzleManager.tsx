@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Clock,
   Download,
   Edit3,
   Eye,
@@ -25,6 +26,7 @@ import {
   normalizePuzzleAnswer,
   pickSingleRevealedIndex,
   validateWordPuzzleDraft,
+  validateWordPuzzleTimer,
   type SystemDesignCategory,
   type WordPuzzleDifficulty,
   type WordPuzzleQuestionAdmin,
@@ -92,6 +94,11 @@ export const WordPuzzleManager: React.FC<WordPuzzleManagerProps> = ({ passcode }
   const [parsingFile, setParsingFile] = useState(false);
   const [importingRows, setImportingRows] = useState(false);
 
+  // Challenge Timer Config State
+  const [configuredTimer, setConfiguredTimer] = useState<number>(20);
+  const [timerInput, setTimerInput] = useState<string>('20');
+  const [savingTimer, setSavingTimer] = useState(false);
+
   const loadQuestions = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
@@ -99,6 +106,9 @@ export const WordPuzzleManager: React.FC<WordPuzzleManagerProps> = ({ passcode }
       const data = await wordPuzzleService.adminListQuestions(passcode);
       setQuestions(data.questions ?? []);
       setSummary(data.summary ?? { total: 0, active: 0, inactive: 0 });
+      const activeTimer = Number(data.timerSeconds ?? 20);
+      setConfiguredTimer(activeTimer);
+      setTimerInput(String(activeTimer));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load Word Puzzle questions.');
     } finally {
@@ -274,6 +284,29 @@ export const WordPuzzleManager: React.FC<WordPuzzleManagerProps> = ({ passcode }
     }
   };
 
+  const handleSaveTimer = async (overrideSeconds?: number) => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    const targetVal = overrideSeconds !== undefined ? overrideSeconds : timerInput;
+    const check = validateWordPuzzleTimer(targetVal);
+    if (!check.valid || check.seconds === undefined) {
+      setErrorMsg(check.error ?? 'Invalid timer seconds.');
+      return;
+    }
+
+    setSavingTimer(true);
+    try {
+      const saved = await wordPuzzleService.adminUpdateTimer(passcode, check.seconds);
+      setConfiguredTimer(saved.timerSeconds);
+      setTimerInput(String(saved.timerSeconds));
+      setStatusMsg(`Word Puzzle timer set to ${saved.timerSeconds} seconds per question.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save timer.');
+    } finally {
+      setSavingTimer(false);
+    }
+  };
+
   const handleDownloadSampleCsv = () => {
     const blob = new Blob([SAMPLE_CSV], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -316,12 +349,57 @@ export const WordPuzzleManager: React.FC<WordPuzzleManagerProps> = ({ passcode }
               Word Puzzle Question Manager
             </h2>
             <p className="text-xs text-slate-400">
-              Isolated System Design 20-Second Challenge Bank · 18 Categories · CSV &amp; Excel Upload
+              Isolated System Design Challenge Bank ({configuredTimer}s per question) · 18 Categories · CSV &amp; Excel Upload
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          {/* Admin Configurable Countdown Timer */}
+          <div className="px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 flex items-center gap-2.5">
+            <Clock size={16} className="text-indigo-400 shrink-0" />
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Timer (Sec)</p>
+              <div className="flex items-center gap-1.5 mt-0.5">
+                <input
+                  type="number"
+                  min={5}
+                  max={300}
+                  value={timerInput}
+                  onChange={(e) => setTimerInput(e.target.value)}
+                  data-testid="wp-admin-timer-input"
+                  className="w-16 px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-black text-white focus:outline-none focus:border-indigo-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSaveTimer()}
+                  disabled={savingTimer}
+                  data-testid="wp-admin-timer-save-btn"
+                  className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-[11px] font-black uppercase text-white cursor-pointer disabled:opacity-50"
+                >
+                  {savingTimer ? '...' : 'Set'}
+                </button>
+                <div className="hidden sm:flex items-center gap-1 ml-1">
+                  {[15, 20, 30, 45, 60].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => void handleSaveTimer(sec)}
+                      disabled={savingTimer}
+                      className={`px-2 py-1 rounded-md text-[10px] font-black cursor-pointer ${
+                        configuredTimer === sec
+                          ? 'bg-indigo-500/30 text-indigo-200 border border-indigo-400/50'
+                          : 'bg-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {sec}s
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div className="px-4 py-2 rounded-xl bg-slate-950 border border-slate-800 text-center min-w-[92px]">
             <p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Total</p>
             <p className="text-lg font-black text-white" data-testid="wp-admin-total-count">{summary.total}</p>

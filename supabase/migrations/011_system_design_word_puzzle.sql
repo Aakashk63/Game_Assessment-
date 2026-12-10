@@ -42,6 +42,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_word_puzzle_question_answer
 CREATE INDEX IF NOT EXISTS idx_word_puzzle_questions_active_category
   ON public.word_puzzle_questions (is_active, category, id);
 
+-- 1b. Isolated Global Word Puzzle Settings (e.g. Admin-Configurable Timer)
+CREATE TABLE IF NOT EXISTS public.word_puzzle_settings (
+  id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  timer_seconds integer NOT NULL DEFAULT 20 CHECK (timer_seconds >= 5 AND timer_seconds <= 300),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+INSERT INTO public.word_puzzle_settings (id, timer_seconds)
+VALUES (1, 20)
+ON CONFLICT (id) DO NOTHING;
+
+ALTER TABLE public.word_puzzle_settings ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.word_puzzle_settings FROM anon, authenticated;
+
 -- 2. Isolated Game Sessions Table
 CREATE TABLE IF NOT EXISTS public.word_puzzle_sessions (
   session_id text PRIMARY KEY,
@@ -49,6 +63,7 @@ CREATE TABLE IF NOT EXISTS public.word_puzzle_sessions (
   student_name text NOT NULL CHECK (char_length(btrim(student_name)) >= 1),
   question_ids bigint[] NOT NULL DEFAULT '{}',
   revealed_indices jsonb NOT NULL DEFAULT '{}'::jsonb,
+  timer_seconds integer NOT NULL DEFAULT 20 CHECK (timer_seconds >= 5 AND timer_seconds <= 300),
   total_questions integer NOT NULL DEFAULT 0 CHECK (total_questions >= 0),
   questions_attempted integer NOT NULL DEFAULT 0 CHECK (questions_attempted >= 0),
   correct_answers integer NOT NULL DEFAULT 0 CHECK (correct_answers >= 0),
@@ -79,7 +94,7 @@ CREATE TABLE IF NOT EXISTS public.word_puzzle_responses (
   is_unanswered boolean NOT NULL DEFAULT false,
   is_locked boolean NOT NULL DEFAULT false,
   attempt_count integer NOT NULL DEFAULT 1 CHECK (attempt_count >= 1),
-  time_taken_seconds integer NOT NULL DEFAULT 0 CHECK (time_taken_seconds >= 0 AND time_taken_seconds <= 20),
+  time_taken_seconds integer NOT NULL DEFAULT 0 CHECK (time_taken_seconds >= 0 AND time_taken_seconds <= 300),
   points_earned integer NOT NULL DEFAULT 0 CHECK (points_earned >= 0),
   completed_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT uq_word_puzzle_session_question UNIQUE (session_id, question_id)
@@ -149,7 +164,54 @@ $$;
 
 REVOKE ALL ON FUNCTION public._wp_assert_admin(text) FROM PUBLIC;
 
--- Admin RPC: List all questions + counts
+-- Public/Student RPC: Read current timer setting cleanly
+CREATE OR REPLACE FUNCTION public.get_word_puzzle_settings()
+RETURNS jsonb
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT jsonb_build_object(
+    'timerSeconds', coalesce((SELECT s.timer_seconds FROM public.word_puzzle_settings s WHERE s.id = 1), 20)
+  );
+$$;
+
+REVOKE ALL ON FUNCTION public.get_word_puzzle_settings() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.get_word_puzzle_settings() TO anon, authenticated;
+
+-- Admin RPC: Update Word Puzzle Timer Setting (5..300s)
+CREATE OR REPLACE FUNCTION public.admin_set_word_puzzle_timer(
+  p_admin_code text,
+  p_timer_seconds integer
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_timer integer := coalesce(p_timer_seconds, 20);
+BEGIN
+  PERFORM public._wp_assert_admin(p_admin_code);
+
+  IF v_timer < 5 OR v_timer > 300 THEN
+    RAISE EXCEPTION 'Timer seconds must be between 5 and 300 seconds.';
+  END IF;
+
+  INSERT INTO public.word_puzzle_settings (id, timer_seconds, updated_at)
+  VALUES (1, v_timer, now())
+  ON CONFLICT (id) DO UPDATE SET
+    timer_seconds = EXCLUDED.timer_seconds,
+    updated_at = now();
+
+  RETURN jsonb_build_object('timerSeconds', v_timer);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.admin_set_word_puzzle_timer(text, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.admin_set_word_puzzle_timer(text, integer) TO anon, authenticated;
+
+-- Admin RPC: List all questions + counts + timer
 CREATE OR REPLACE FUNCTION public.admin_list_word_puzzle_questions(p_admin_code text)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -160,8 +222,11 @@ DECLARE
   v_rows jsonb;
   v_total integer;
   v_active integer;
+  v_timer integer;
 BEGIN
   PERFORM public._wp_assert_admin(p_admin_code);
+
+  SELECT coalesce((SELECT timer_seconds FROM public.word_puzzle_settings WHERE id = 1), 20) INTO v_timer;
 
   SELECT
     coalesce(jsonb_agg(jsonb_build_object(
@@ -182,6 +247,7 @@ BEGIN
 
   RETURN jsonb_build_object(
     'questions', v_rows,
+    'timerSeconds', v_timer,
     'summary', jsonb_build_object(
       'total', v_total,
       'active', v_active,
@@ -426,10 +492,13 @@ DECLARE
   v_clean_ans text;
   v_rev_idx integer;
   v_i integer;
+  v_timer integer;
 BEGIN
   SELECT * INTO v_session FROM public.word_puzzle_sessions WHERE session_id = p_session_id;
 
   IF v_session.session_id IS NULL THEN
+    SELECT coalesce((SELECT timer_seconds FROM public.word_puzzle_settings WHERE id = 1), 20) INTO v_timer;
+
     FOR v_q IN
       SELECT q.*
       FROM public.word_puzzle_questions q
@@ -448,13 +517,14 @@ BEGIN
     END IF;
 
     INSERT INTO public.word_puzzle_sessions (
-      session_id, player_id, student_name, question_ids, revealed_indices, total_questions
+      session_id, player_id, student_name, question_ids, revealed_indices, timer_seconds, total_questions
     ) VALUES (
       p_session_id,
       coalesce(NULLIF(btrim(p_player_id), ''), p_session_id),
       coalesce(NULLIF(btrim(p_student_name), ''), 'Student'),
       v_qids,
       v_revealed,
+      v_timer,
       array_length(v_qids, 1)
     )
     RETURNING * INTO v_session;
@@ -495,6 +565,7 @@ BEGIN
     'sessionId', v_session.session_id,
     'playerId', v_session.player_id,
     'studentName', v_session.student_name,
+    'timerSeconds', v_session.timer_seconds,
     'totalQuestions', v_session.total_questions,
     'questionsAttempted', v_session.questions_attempted,
     'correctAnswers', v_session.correct_answers,
@@ -535,7 +606,8 @@ DECLARE
   v_question public.word_puzzle_questions%ROWTYPE;
   v_existing public.word_puzzle_responses%ROWTYPE;
   v_clean_sub text := upper(regexp_replace(btrim(coalesce(p_submitted_answer, '')), '\s+', ' ', 'g'));
-  v_clamped_time integer := greatest(0, least(coalesce(p_time_taken_seconds, 0), 20));
+  v_limit integer := 20;
+  v_clamped_time integer := 0;
   v_is_timeout boolean := (lower(coalesce(p_mode, 'submit')) = 'timeout');
   v_is_correct boolean := false;
   v_attempted integer;
@@ -551,6 +623,9 @@ BEGIN
   IF v_session.session_id IS NULL THEN
     RAISE EXCEPTION 'Word puzzle session not found.';
   END IF;
+
+  v_limit := greatest(5, least(coalesce(v_session.timer_seconds, 20), 300));
+  v_clamped_time := greatest(0, least(coalesce(p_time_taken_seconds, 0), v_limit));
 
   IF NOT (p_question_id = ANY(v_session.question_ids)) THEN
     RAISE EXCEPTION 'Question % does not belong to this session.', p_question_id;
@@ -581,8 +656,8 @@ BEGIN
     );
   END IF;
 
-  -- Reject submissions claiming > 20s unless finalizing as timeout
-  IF NOT v_is_timeout AND coalesce(p_time_taken_seconds, 0) > 20 THEN
+  -- Reject submissions claiming > v_limit unless finalizing as timeout
+  IF NOT v_is_timeout AND coalesce(p_time_taken_seconds, 0) > v_limit THEN
     v_is_timeout := true;
   END IF;
 
@@ -620,19 +695,19 @@ BEGIN
         is_correct, is_unanswered, is_locked, attempt_count, time_taken_seconds, points_earned, completed_at
       ) VALUES (
         p_session_id, p_user_id, p_question_id, '',
-        false, true, true, 1, 20, 0, now()
+        false, true, true, 1, v_limit, 0, now()
       )
       ON CONFLICT (session_id, question_id) DO UPDATE SET
         submitted_answer = '',
         is_correct = false,
         is_unanswered = true,
         is_locked = true,
-        time_taken_seconds = 20,
+        time_taken_seconds = v_limit,
         points_earned = 0,
         completed_at = now();
     ELSE
       UPDATE public.word_puzzle_responses
-      SET is_locked = true, time_taken_seconds = 20, completed_at = now()
+      SET is_locked = true, time_taken_seconds = v_limit, completed_at = now()
       WHERE id = v_existing.id;
     END IF;
   END IF;

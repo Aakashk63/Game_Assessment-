@@ -61,6 +61,7 @@ import {
   normalizeSystemDesignCategory,
   pickSingleRevealedIndex,
   validateWordPuzzleDraft,
+  validateWordPuzzleTimer,
 } from '../src/engine/wordPuzzleEngine.ts';
 import {
   parseCsvText,
@@ -1244,6 +1245,13 @@ test('wordPuzzleEngine enforces 18 System Design categories, single revealed clu
     points: -5,
   });
   assert.equal(badDraft.valid, false);
+
+  assert.deepEqual(validateWordPuzzleTimer(20), { valid: true, seconds: 20 });
+  assert.deepEqual(validateWordPuzzleTimer(5), { valid: true, seconds: 5 });
+  assert.deepEqual(validateWordPuzzleTimer(300), { valid: true, seconds: 300 });
+  assert.equal(validateWordPuzzleTimer(4).valid, false);
+  assert.equal(validateWordPuzzleTimer(301).valid, false);
+  assert.equal(validateWordPuzzleTimer(12.5).valid, false);
 });
 
 test('wordPuzzleFileParser validates CSV & Excel (.xlsx), rejects invalid rows, and detects duplicates', () => {

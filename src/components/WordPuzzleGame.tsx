@@ -59,7 +59,8 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
     status: 'in_progress',
   });
 
-  const [answerInput, setAnswerInput] = useState('');
+  const [typedChars, setTypedChars] = useState<Record<number, string>>({});
+  const [timeLimitSeconds, setTimeLimitSeconds] = useState<number>(WORD_PUZZLE_TIME_LIMIT_SECONDS);
   const [secondsLeft, setSecondsLeft] = useState<number>(WORD_PUZZLE_TIME_LIMIT_SECONDS);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -72,7 +73,7 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
   } | null>(null);
   const [completedQuestionIds, setCompletedQuestionIds] = useState<Set<number>>(new Set());
 
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const boxInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
   const timerIntervalRef = useRef<number | null>(null);
   const autoAdvanceTimeoutRef = useRef<number | null>(null);
   const submittingRef = useRef(false);
@@ -80,6 +81,13 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
   const lockedQuestionRef = useRef<number | null>(null);
 
   const activeQuestion = questions[currentIdx] ?? null;
+  const editableIndices = useMemo(
+    () =>
+      activeQuestion
+        ? activeQuestion.boxes.filter((b) => !b.isSpace && !b.revealed).map((b) => b.index)
+        : [],
+    [activeQuestion],
+  );
   const isCompletedView = summary.status === 'completed' || (questions.length > 0 && currentIdx >= questions.length);
 
   const clearTimers = useCallback(() => {
@@ -100,7 +108,7 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
       setLoadError(null);
       setFeedback(null);
       setRevealedAnswerText(null);
-      setAnswerInput('');
+      setTypedChars({});
       setQuestionLocked(false);
       lockedQuestionRef.current = null;
 
@@ -118,7 +126,9 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
           category: categoryFilter,
           limit: 10,
         });
+        const configuredLimit = Math.max(5, Math.min(300, Number(res.timerSeconds || WORD_PUZZLE_TIME_LIMIT_SECONDS)));
         const doneSet = new Set<number>(res.completedQuestionIds ?? []);
+        setTimeLimitSeconds(configuredLimit);
         setCompletedQuestionIds(doneSet);
         setQuestions(res.questions ?? []);
         setSummary({
@@ -134,7 +144,7 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
 
         const nextUnfinished = (res.questions ?? []).findIndex((q) => !doneSet.has(q.id));
         setCurrentIdx(nextUnfinished >= 0 ? nextUnfinished : Math.max(0, (res.questions ?? []).length));
-        setSecondsLeft(WORD_PUZZLE_TIME_LIMIT_SECONDS);
+        setSecondsLeft(configuredLimit);
         questionStartMsRef.current = Date.now();
       } catch (err) {
         setLoadError(err instanceof Error ? err.message : 'Unable to load Word Puzzle questions.');
@@ -154,13 +164,13 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
     clearTimers();
     setFeedback(null);
     setRevealedAnswerText(null);
-    setAnswerInput('');
+    setTypedChars({});
     setQuestionLocked(false);
     lockedQuestionRef.current = null;
-    setSecondsLeft(WORD_PUZZLE_TIME_LIMIT_SECONDS);
+    setSecondsLeft(timeLimitSeconds);
     questionStartMsRef.current = Date.now();
     setCurrentIdx((prev) => prev + 1);
-  }, [clearTimers]);
+  }, [clearTimers, timeLimitSeconds]);
 
   const handleTimeout = useCallback(async () => {
     if (!activeQuestion) return;
@@ -178,7 +188,7 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
         userId: session.playerId,
         questionId: activeQuestion.id,
         submittedAnswer: '',
-        timeTakenSeconds: WORD_PUZZLE_TIME_LIMIT_SECONDS,
+        timeTakenSeconds: timeLimitSeconds,
         mode: 'timeout',
       });
       setSummary(res.sessionSummary);
@@ -187,8 +197,8 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
       setFeedback({
         type: 'timeout',
         message: res.isUnanswered
-          ? 'Time expired (20s) — marked as unanswered. Advancing to next puzzle...'
-          : 'Time expired (20s) — question closed. Advancing to next puzzle...',
+          ? `Time expired (${timeLimitSeconds}s) — marked as unanswered. Advancing to next puzzle...`
+          : `Time expired (${timeLimitSeconds}s) — question closed. Advancing to next puzzle...`,
       });
       autoAdvanceTimeoutRef.current = window.setTimeout(() => {
         advanceToNextQuestion();
@@ -202,7 +212,7 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
       submittingRef.current = false;
       setIsSubmitting(false);
     }
-  }, [activeQuestion, advanceToNextQuestion, clearTimers, puzzleSessionId, session.playerId]);
+  }, [activeQuestion, advanceToNextQuestion, clearTimers, puzzleSessionId, session.playerId, timeLimitSeconds]);
 
   // Single authoritative countdown timer per active unlocked question
   useEffect(() => {
@@ -220,11 +230,11 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
     }
 
     questionStartMsRef.current = Date.now();
-    setSecondsLeft(WORD_PUZZLE_TIME_LIMIT_SECONDS);
+    setSecondsLeft(timeLimitSeconds);
 
     timerIntervalRef.current = window.setInterval(() => {
       const elapsedSec = Math.floor((Date.now() - questionStartMsRef.current) / 1000);
-      const remaining = Math.max(0, WORD_PUZZLE_TIME_LIMIT_SECONDS - elapsedSec);
+      const remaining = Math.max(0, timeLimitSeconds - elapsedSec);
       setSecondsLeft(remaining);
       if (remaining <= 0) {
         if (timerIntervalRef.current !== null) {
@@ -235,7 +245,10 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
       }
     }, 200);
 
-    window.setTimeout(() => inputRef.current?.focus(), 60);
+    const firstEditable = activeQuestion.boxes.find((b) => !b.isSpace && !b.revealed);
+    if (firstEditable) {
+      window.setTimeout(() => boxInputRefs.current[firstEditable.index]?.focus(), 60);
+    }
 
     return () => {
       if (timerIntervalRef.current !== null) {
@@ -243,27 +256,114 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
         timerIntervalRef.current = null;
       }
     };
-  }, [activeQuestion?.id, isCompletedView, isLoading, questionLocked, handleTimeout]);
+  }, [activeQuestion?.id, isCompletedView, isLoading, questionLocked, timeLimitSeconds, handleTimeout]);
+
+  const handleBoxCharChange = (boxIdx: number, rawValue: string) => {
+    if (questionLocked || secondsLeft <= 0 || isSubmitting) return;
+    const stripped = rawValue.replace(/\s+/g, '').toUpperCase();
+    if (!stripped) {
+      setTypedChars((prev) => {
+        const next = { ...prev };
+        delete next[boxIdx];
+        return next;
+      });
+      return;
+    }
+
+    const ch = stripped.slice(-1);
+    setTypedChars((prev) => ({ ...prev, [boxIdx]: ch }));
+    const pos = editableIndices.indexOf(boxIdx);
+    if (pos >= 0 && pos + 1 < editableIndices.length) {
+      boxInputRefs.current[editableIndices[pos + 1]]?.focus();
+    }
+  };
+
+  const handleBoxKeyDown = (boxIdx: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (questionLocked || secondsLeft <= 0 || isSubmitting) return;
+    const pos = editableIndices.indexOf(boxIdx);
+
+    if (e.key === 'Backspace') {
+      e.preventDefault();
+      if (typedChars[boxIdx]) {
+        setTypedChars((prev) => {
+          const next = { ...prev };
+          delete next[boxIdx];
+          return next;
+        });
+      } else if (pos > 0) {
+        const prevIdx = editableIndices[pos - 1];
+        setTypedChars((prev) => {
+          const next = { ...prev };
+          delete next[prevIdx];
+          return next;
+        });
+        boxInputRefs.current[prevIdx]?.focus();
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowLeft' && pos > 0) {
+      e.preventDefault();
+      boxInputRefs.current[editableIndices[pos - 1]]?.focus();
+      return;
+    }
+
+    if (e.key === 'ArrowRight' && pos >= 0 && pos + 1 < editableIndices.length) {
+      e.preventDefault();
+      boxInputRefs.current[editableIndices[pos + 1]]?.focus();
+    }
+  };
+
+  const handleBoxPaste = (startBoxIdx: number, e: React.ClipboardEvent<HTMLInputElement>) => {
+    if (questionLocked || secondsLeft <= 0 || isSubmitting) return;
+    e.preventDefault();
+    const pasted = e.clipboardData.getData('text').replace(/\s+/g, '').toUpperCase();
+    if (!pasted) return;
+    const startPos = Math.max(0, editableIndices.indexOf(startBoxIdx));
+    setTypedChars((prev) => {
+      const next = { ...prev };
+      let cursor = startPos;
+      for (const ch of pasted) {
+        if (cursor >= editableIndices.length) break;
+        next[editableIndices[cursor]] = ch;
+        cursor += 1;
+      }
+      const focusPos = Math.min(cursor, editableIndices.length - 1);
+      window.setTimeout(() => boxInputRefs.current[editableIndices[focusPos]]?.focus(), 0);
+      return next;
+    });
+  };
 
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!activeQuestion || questionLocked || submittingRef.current || secondsLeft <= 0) return;
 
-    const cleanAttempt = normalizePuzzleAnswer(answerInput);
-    if (!cleanAttempt) {
+    const firstEmptyIdx = editableIndices.find((idx) => !(typedChars[idx] ?? '').trim());
+    if (firstEmptyIdx !== undefined) {
       setFeedback({
         type: 'warning',
-        message: 'Type your answer before submitting.',
+        message: 'Fill in all empty letter boxes before submitting.',
       });
-      inputRef.current?.focus();
+      boxInputRefs.current[firstEmptyIdx]?.focus();
       return;
     }
+
+    const assembled = activeQuestion.boxes
+      .map((b) => {
+        if (b.isSpace) return ' ';
+        if (b.revealed) return b.char ?? '';
+        return typedChars[b.index] ?? '';
+      })
+      .join('');
+
+    const cleanAttempt = normalizePuzzleAnswer(assembled);
+    if (!cleanAttempt) return;
 
     submittingRef.current = true;
     setIsSubmitting(true);
 
     const elapsedSec = Math.min(
-      WORD_PUZZLE_TIME_LIMIT_SECONDS,
+      timeLimitSeconds,
       Math.max(0, Math.round((Date.now() - questionStartMsRef.current) / 1000)),
     );
 
@@ -304,12 +404,14 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
         return;
       }
 
-      // Incorrect answer while time remains: allow retry
+      // Incorrect answer while time remains: keep letter boxes editable for retry
       setFeedback({
         type: 'error',
-        message: 'Incorrect answer — use the revealed letter clue and try again while time remains!',
+        message: 'Incorrect answer — adjust the letters in the boxes and try again while time remains!',
       });
-      inputRef.current?.select();
+      if (editableIndices.length > 0) {
+        boxInputRefs.current[editableIndices[0]]?.focus();
+      }
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -331,17 +433,18 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
   const totalQ = summary.totalQuestions || questions.length;
   const completedCount = completedQuestionIds.size;
   const progressPct = totalQ > 0 ? Math.min(100, Math.round((completedCount / totalQ) * 100)) : 0;
-  const timerPct = Math.max(0, Math.min(100, Math.round((secondsLeft / WORD_PUZZLE_TIME_LIMIT_SECONDS) * 100)));
+  const timerPct = timeLimitSeconds > 0 ? Math.max(0, Math.min(100, Math.round((secondsLeft / timeLimitSeconds) * 100))) : 0;
 
   const timerTheme = useMemo(() => {
-    if (secondsLeft <= 5) {
+    const ratio = timeLimitSeconds > 0 ? secondsLeft / timeLimitSeconds : 0;
+    if (secondsLeft <= 5 || ratio <= 0.25) {
       return {
         text: 'text-rose-600',
         ring: 'border-rose-300 bg-rose-50',
         bar: 'bg-rose-500',
       };
     }
-    if (secondsLeft <= 10) {
+    if (ratio <= 0.5) {
       return {
         text: 'text-amber-600',
         ring: 'border-amber-300 bg-amber-50',
@@ -353,7 +456,7 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
       ring: 'border-emerald-300 bg-emerald-50',
       bar: 'bg-emerald-500',
     };
-  }, [secondsLeft]);
+  }, [secondsLeft, timeLimitSeconds]);
 
   return (
     <div className="flex-1 overflow-y-auto bg-slate-50 py-6 px-4 sm:px-6 font-['Plus_Jakarta_Sans','Quicksand',system-ui,sans-serif] antialiased">
@@ -380,7 +483,7 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
                       System Design Word Puzzle
                     </h1>
                     <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-black uppercase tracking-wider">
-                      20 Seconds Challenge
+                      {timeLimitSeconds} Seconds Challenge
                     </span>
                   </div>
                   <p className="text-xs font-medium text-slate-500">
@@ -541,70 +644,84 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
                 </h2>
               </div>
 
-              {/* Letter Boxes Row (ONLY 1 randomly revealed character before completion) */}
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 sm:p-6">
-                <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-2.5" data-testid="wp-letter-boxes">
-                  {activeQuestion.boxes.map((box) => {
-                    if (box.isSpace) {
+              {/* Interactive Letter Boxes Form (Direct Entry Inside Boxes — NO big box below) */}
+              <form onSubmit={handleSubmit} className="space-y-5">
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 sm:p-6">
+                  <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-2.5" data-testid="wp-letter-boxes">
+                    {activeQuestion.boxes.map((box) => {
+                      if (box.isSpace) {
+                        return (
+                          <div
+                            key={box.index}
+                            className="w-5 sm:w-7 flex items-center justify-center text-slate-400 font-bold text-xs select-none"
+                            data-testid="wp-space-box"
+                            aria-label="Word space"
+                          >
+                            /
+                          </div>
+                        );
+                      }
+
+                      if (box.revealed) {
+                        return (
+                          <div
+                            key={box.index}
+                            data-testid="wp-revealed-box"
+                            className="w-11 h-12 sm:w-12 sm:h-14 rounded-xl border-2 bg-indigo-600 border-indigo-600 text-white shadow-sm flex items-center justify-center text-lg sm:text-xl font-black select-none"
+                            aria-label={`Revealed clue letter ${box.char}`}
+                          >
+                            {box.char}
+                          </div>
+                        );
+                      }
+
+                      const solvedChar = revealedAnswerText ? revealedAnswerText[box.index] : null;
+                      const value = solvedChar ?? (typedChars[box.index] || '');
+
                       return (
-                        <div
+                        <input
                           key={box.index}
-                          className="w-5 sm:w-7 flex items-center justify-center text-slate-400 font-bold text-xs select-none"
-                          data-testid="wp-space-box"
-                          aria-label="Word space"
-                        >
-                          /
-                        </div>
+                          ref={(el) => {
+                            boxInputRefs.current[box.index] = el;
+                          }}
+                          type="text"
+                          inputMode="text"
+                          maxLength={1}
+                          value={value}
+                          placeholder="_"
+                          disabled={questionLocked || secondsLeft <= 0 || isSubmitting}
+                          autoComplete="off"
+                          spellCheck={false}
+                          data-testid="wp-empty-box"
+                          data-box-index={box.index}
+                          aria-label={`Letter slot ${box.index + 1}`}
+                          onChange={(e) => handleBoxCharChange(box.index, e.target.value)}
+                          onKeyDown={(e) => handleBoxKeyDown(box.index, e)}
+                          onPaste={(e) => handleBoxPaste(box.index, e)}
+                          onFocus={(e) => e.currentTarget.select()}
+                          className={`w-11 h-12 sm:w-12 sm:h-14 rounded-xl border-2 text-center text-lg sm:text-xl font-black uppercase transition-all focus:outline-none ${
+                            solvedChar
+                              ? 'bg-emerald-50 border-emerald-400 text-emerald-700'
+                              : value
+                                ? 'bg-indigo-50/70 border-indigo-400 text-slate-900 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-200'
+                                : 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-300 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-200'
+                          }`}
+                        />
                       );
-                    }
-
-                    const solvedChar = revealedAnswerText ? revealedAnswerText[box.index] : null;
-                    const displayChar = box.revealed ? box.char : solvedChar;
-                    const isClue = box.revealed;
-
-                    return (
-                      <div
-                        key={box.index}
-                        data-testid={isClue ? 'wp-revealed-box' : 'wp-empty-box'}
-                        className={`w-10 h-12 sm:w-12 sm:h-14 rounded-xl border-2 flex items-center justify-center text-lg sm:text-xl font-black transition-all ${
-                          solvedChar && !isClue
-                            ? 'bg-emerald-50 border-emerald-400 text-emerald-700'
-                            : isClue
-                              ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
-                              : 'bg-white border-slate-300 text-slate-400'
-                        }`}
-                      >
-                        {displayChar || '_'}
-                      </div>
-                    );
-                  })}
+                    })}
+                  </div>
+                  <p className="text-center text-xs font-semibold text-slate-500 mt-4">
+                    Type letters directly inside the empty boxes before the {timeLimitSeconds}s timer ends.
+                  </p>
                 </div>
-                <p className="text-center text-xs font-semibold text-slate-500 mt-4">
-                  One clue letter is revealed in its exact position. Type the complete term before the 20s timer ends.
-                </p>
-              </div>
 
-              {/* Answer Input Form */}
-              <form onSubmit={handleSubmit} className="space-y-4">
-                <div className="flex flex-col sm:flex-row gap-3">
-                  <input
-                    ref={inputRef}
-                    type="text"
-                    value={answerInput}
-                    onChange={(e) => setAnswerInput(e.target.value)}
-                    disabled={questionLocked || secondsLeft <= 0 || isSubmitting}
-                    placeholder="Type complete System Design answer..."
-                    autoComplete="off"
-                    spellCheck={false}
-                    data-testid="wp-answer-input"
-                    className="flex-1 px-4 py-3.5 rounded-2xl bg-slate-50 border-2 border-slate-200 focus:border-indigo-500 focus:bg-white text-base font-extrabold text-slate-900 uppercase tracking-wide focus:outline-none disabled:opacity-60"
-                  />
+                <div className="flex justify-center">
                   {!questionLocked ? (
                     <button
                       type="submit"
                       disabled={questionLocked || secondsLeft <= 0 || isSubmitting}
                       data-testid="wp-submit-btn"
-                      className="px-7 py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-black uppercase tracking-wider shadow-sm transition-all cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2 shrink-0"
+                      className="px-8 py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-black uppercase tracking-wider shadow-sm transition-all cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
                     >
                       {isSubmitting ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />}
                       Submit Answer
@@ -614,7 +731,7 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
                       type="button"
                       onClick={advanceToNextQuestion}
                       data-testid="wp-next-btn"
-                      className="px-7 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-black uppercase tracking-wider shadow-sm transition-all cursor-pointer flex items-center justify-center gap-2 shrink-0"
+                      className="px-8 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-black uppercase tracking-wider shadow-sm transition-all cursor-pointer flex items-center justify-center gap-2"
                     >
                       {currentIdx + 1 >= totalQ ? 'View Results' : 'Next Puzzle'} <ArrowRight size={16} />
                     </button>
