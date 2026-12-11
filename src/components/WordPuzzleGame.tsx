@@ -610,12 +610,9 @@ export const WordPuzzleGame: React.FC<WordPuzzleGameProps> = ({ session, onExit 
             </div>
 
             <div className="p-6 sm:p-8 space-y-7">
-              {/* Category / Difficulty / Points Row */}
+              {/* Difficulty / Points Row */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-extrabold">
-                    {activeQuestion.category}
-                  </span>
                   <span
                     className={`px-2.5 py-1 rounded-full text-[11px] font-black uppercase tracking-wider border ${
                       activeQuestion.difficulty === 'Easy'
