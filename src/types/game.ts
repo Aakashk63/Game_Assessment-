@@ -16,6 +16,8 @@ export const Screen = {
   BIRD_STRIKE_LOBBY: 'BIRD_STRIKE_LOBBY',
   BIRD_STRIKE_GAME: 'BIRD_STRIKE_GAME',
   WORD_PUZZLE: 'WORD_PUZZLE',
+  OPEN_WORLD_RACING_LOBBY: 'OPEN_WORLD_RACING_LOBBY',
+  OPEN_WORLD_RACING_GAME: 'OPEN_WORLD_RACING_GAME',
   ADMIN_PANEL: 'ADMIN_PANEL',
 } as const;
 export type Screen = (typeof Screen)[keyof typeof Screen];
@@ -40,7 +42,8 @@ export type GameId =
   | 'color_burst'
   | 'sat_challenge'
   | 'bird_strike'
-  | 'word_puzzle';
+  | 'word_puzzle'
+  | 'open_world_racing';
 
 export type CharacterId = 'nova' | 'kael' | 'zuri';
 export type CharacterAnimationState =

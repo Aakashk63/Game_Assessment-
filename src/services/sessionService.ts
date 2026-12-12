@@ -138,6 +138,21 @@ export const GAME_META: Record<
       'You can edit letters and retry while time remains; once time expires or you answer correctly, your result locks cleanly.',
     ],
   },
+  open_world_racing: {
+    title: 'Open World Racing',
+    subtitle: 'System Design · 3D Multiplayer Challenge',
+    badge: 'Multiplayer Simulator',
+    accentBg: 'from-slate-900 via-cyan-700 to-emerald-600',
+    accentBorder: 'border-cyan-200',
+    accentText: 'text-cyan-600',
+    buttonBg: 'bg-cyan-600 hover:bg-cyan-700',
+    requiresCharacterSelection: false,
+    instructions: [
+      'Join or host a multiplayer city racing room (2+ players required) and choose from 5 distinct physics vehicles.',
+      'Drive freely for 20 seconds, then answer each System Design checkpoint accurately. Wrong answers cause vehicle breakdown requiring interactive 3D repair and a 15-second recovery drive.',
+      'Once every assigned question is answered correctly, race to the glowing coastal Finish Plaza endpoint to win!',
+    ],
+  },
 };
 
 export function validatePlayerName(raw: string): NameValidationResult {

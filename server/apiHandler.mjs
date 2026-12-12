@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseQuestionsFromDocxBuffer } from './docxParser.mjs';
 import { handleWordPuzzleRequest } from './wordPuzzleHandler.mjs';
+import { handleRacingRequest } from './racingHandler.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const LOCAL_STORE_PATH = process.env.VERCEL
@@ -320,6 +321,15 @@ export async function handleApiRequest(req, res) {
   try {
     if (path.startsWith('/api/word-puzzle')) {
       return await handleWordPuzzleRequest(req, res, {
+        path,
+        readJsonBody,
+        sendJson,
+        getSupabaseConfig,
+      });
+    }
+
+    if (path.startsWith('/api/racing')) {
+      return await handleRacingRequest(req, res, {
         path,
         readJsonBody,
         sendJson,
@@ -715,10 +725,9 @@ export async function handleApiRequest(req, res) {
       return true;
     }
 
-    // POST /api/admin/questions/upload-docx
-    if (req.method === 'POST' && path === '/api/admin/questions/upload-docx') {
+    // POST /api/admin/questions/preview-docx (non-destructive parse + answer key validation)
+    if (req.method === 'POST' && path === '/api/admin/questions/preview-docx') {
       const body = await readJsonBody(req);
-      const targetGame = String(body.targetGame || 'both');
       const fileName = String(body.fileName || 'questions.docx');
       const dataBase64 = String(body.dataBase64 || '');
       if (!dataBase64) {
@@ -727,12 +736,103 @@ export async function handleApiRequest(req, res) {
       }
 
       const buf = Buffer.from(dataBase64, 'base64');
-      const { questions, answerKey } = parseQuestionsFromDocxBuffer(buf);
+      const parsed = parseQuestionsFromDocxBuffer(buf, { allowUnresolved: true });
+      sendJson(res, 200, {
+        ok: true,
+        fileName,
+        count: parsed.questions.length,
+        questions: parsed.questions,
+        answerKey: parsed.answerKey,
+        validation: parsed.validation,
+        unresolvedQuestionIds: parsed.unresolvedQuestionIds,
+        hasUnresolved: parsed.hasUnresolved,
+      });
+      return true;
+    }
+
+    // POST /api/admin/questions/upload-docx
+    if (req.method === 'POST' && path === '/api/admin/questions/upload-docx') {
+      const body = await readJsonBody(req);
+      const targetGame = String(body.targetGame || 'both');
+      const fileName = String(body.fileName || 'questions.docx');
+      const dataBase64 = String(body.dataBase64 || '');
+      const overrides = body.overrides && typeof body.overrides === 'object' ? body.overrides : null;
+
+      let sourceQuestions = null;
+      let sourceAnswerKey = null;
+
+      if (Array.isArray(body.questions) && body.questions.length > 0 && body.answerKey && typeof body.answerKey === 'object') {
+        sourceQuestions = body.questions;
+        sourceAnswerKey = body.answerKey;
+      } else {
+        if (!dataBase64) {
+          sendJson(res, 400, { error: 'Missing .docx file content (dataBase64).' });
+          return true;
+        }
+        const buf = Buffer.from(dataBase64, 'base64');
+        const parsed = parseQuestionsFromDocxBuffer(buf, { allowUnresolved: Boolean(overrides) });
+        sourceQuestions = parsed.questions;
+        sourceAnswerKey = parsed.answerKey;
+      }
+
+      // Normalize and strictly validate every question + answer key before persistence (never default to A)
+      const validLetters = new Set(['A', 'B', 'C', 'D']);
+      const sanitizedQuestions = [];
+      const sanitizedAnswerKey = {};
+      const unresolvedQuestionIds = [];
+
+      for (let i = 0; i < sourceQuestions.length; i++) {
+        const q = sourceQuestions[i];
+        const qId = Number(q?.id ?? i + 1);
+        const rawOpts = Array.isArray(q?.options) ? q.options : [];
+        const normOpts = rawOpts.slice(0, 4).map((opt) => ({
+          letter: String(opt?.letter || '').trim().toUpperCase(),
+          text: String(opt?.text ?? '').trim(),
+        }));
+
+        const overrideLetter = overrides?.[qId] ?? overrides?.[String(qId)];
+        const entry = sourceAnswerKey[qId] ?? sourceAnswerKey[String(qId)] ?? {};
+        const rawLetter = String(overrideLetter ?? entry?.letter ?? '')
+          .trim()
+          .toUpperCase();
+
+        const matchedOpt = validLetters.has(rawLetter)
+          ? normOpts.find((o) => o.letter === rawLetter)
+          : undefined;
+
+        if (!matchedOpt) {
+          unresolvedQuestionIds.push(qId);
+          continue;
+        }
+
+        sanitizedQuestions.push({
+          ...q,
+          id: qId,
+          options: normOpts,
+        });
+        sanitizedAnswerKey[qId] = {
+          letter: matchedOpt.letter,
+          correctText: matchedOpt.text,
+          explanation: String(entry?.explanation || `Correct option is ${matchedOpt.letter}.`).trim(),
+        };
+      }
+
+      if (sanitizedQuestions.length === 0 || unresolvedQuestionIds.length > 0) {
+        sendJson(res, 400, {
+          error:
+            unresolvedQuestionIds.length > 0
+              ? `Cannot publish: Question(s) ${unresolvedQuestionIds.join(', ')} are missing or have invalid answer keys.`
+              : 'No valid questions found to publish.',
+          unresolvedQuestionIds,
+        });
+        return true;
+      }
+
       const payload = {
         fileName,
         uploadedAt: Date.now(),
-        questions,
-        answerKey,
+        questions: sanitizedQuestions,
+        answerKey: sanitizedAnswerKey,
       };
 
       const targets =
@@ -746,8 +846,8 @@ export async function handleApiRequest(req, res) {
             body: JSON.stringify({
               game_id: gid,
               file_name: fileName,
-              questions,
-              answer_key: answerKey,
+              questions: sanitizedQuestions,
+              answer_key: sanitizedAnswerKey,
               uploaded_at: new Date().toISOString(),
             }),
           });
@@ -764,9 +864,9 @@ export async function handleApiRequest(req, res) {
         ok: true,
         targetGame,
         fileName,
-        count: questions.length,
-        questions,
-        answerKey,
+        count: sanitizedQuestions.length,
+        questions: sanitizedQuestions,
+        answerKey: sanitizedAnswerKey,
       });
       return true;
     }

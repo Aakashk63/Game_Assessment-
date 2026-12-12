@@ -81,11 +81,19 @@ export async function refreshQuestionBankFromServer(
             for (const q of questions) {
               const entry = rawKey[q.id];
               if (entry) {
-                const matchedOpt = q.options.find((o) => o.letter === entry.letter);
-                hydratedKey[q.id] = {
-                  ...entry,
-                  correctText: entry.correctText ?? matchedOpt?.text ?? '',
-                };
+                const normLetter = String(entry.letter || '')
+                  .trim()
+                  .toUpperCase() as SatOptionLetter;
+                const matchedOpt = q.options.find(
+                  (o) => o.letter.toUpperCase() === normLetter
+                );
+                if (matchedOpt || normLetter) {
+                  hydratedKey[q.id] = {
+                    ...entry,
+                    letter: (matchedOpt?.letter || normLetter) as SatOptionLetter,
+                    correctText: matchedOpt?.text || entry.correctText || '',
+                  };
+                }
               }
             }
             const bank: StoredQuestionBank = {

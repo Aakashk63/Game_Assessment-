@@ -1,8 +1,10 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Award,
   Calendar,
+  Car,
   CheckCircle2,
   Crown,
   FileText,
@@ -33,10 +35,11 @@ import {
   type LeaderboardDateMode,
   type LeaderboardExtraFilter,
 } from '../engine/adminLeaderboardEngine';
-import { apiService, type AdminOverviewData } from '../services/apiService';
-import type { QuestionBankGameId } from '../services/questionBankService';
+import { apiService, type AdminOverviewData, type DocxPreviewResponse } from '../services/apiService';
+import type { QuestionBankGameId, StoredQuestionBank } from '../services/questionBankService';
 import { WordPuzzleManager } from './WordPuzzleManager';
-import type { GameId } from '../types/game';
+import { OpenWorldRacingManager } from './OpenWorldRacingManager';
+import type { GameId, SatOptionLetter } from '../types/game';
 
 interface AdminPanelProps {
   onBackToDashboard: () => void;
@@ -50,6 +53,7 @@ const GAME_LABELS: Record<GameId, string> = {
   sat_challenge: 'SAT Challenge',
   bird_strike: 'Bird Strike',
   word_puzzle: 'Word Puzzle',
+  open_world_racing: 'Open World Racing',
 };
 
 const ALL_GAME_IDS: GameId[] = [
@@ -91,7 +95,7 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
   });
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'scores' | 'answers' | 'questions' | 'word_puzzle'>('scores');
+  const [activeTab, setActiveTab] = useState<'scores' | 'answers' | 'questions' | 'word_puzzle' | 'open_world_racing'>('scores');
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -116,7 +120,9 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
 
   const [uploadTarget, setUploadTarget] = useState<QuestionBankGameId | 'both'>('both');
   const [uploading, setUploading] = useState(false);
+  const [publishingPreview, setPublishingPreview] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [docxPreview, setDocxPreview] = useState<DocxPreviewResponse | null>(null);
 
   const loadingRef = useRef(false);
   const queuedRefreshRef = useRef(false);
@@ -194,7 +200,109 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
     setErrorMsg(null);
     try {
       const base64 = await fileToBase64(file);
-      const res = await apiService.uploadDocxQuestions(uploadTarget, file.name, base64);
+      const preview = await apiService.previewDocxQuestions(file.name, base64);
+      setDocxPreview(preview);
+      if (preview.hasUnresolved) {
+        setErrorMsg(
+          `Parsed "${preview.fileName}" (${preview.count} questions), but Question(s) ${preview.unresolvedQuestionIds.join(', ')} have missing or invalid answer keys. Select A, B, C, or D in the preview below before publishing.`
+        );
+      } else {
+        setUploadStatus(
+          `Preview ready for "${preview.fileName}" (${preview.count} questions). Verify extracted answer keys below and click Publish Question Bank.`
+        );
+      }
+    } catch (err) {
+      setDocxPreview(null);
+      setErrorMsg(err instanceof Error ? err.message : 'DOCX parsing failed.');
+    } finally {
+      setUploading(false);
+      e.target.value = '';
+    }
+  };
+
+  const handlePreviewAnswerSelect = (questionId: number, letter: SatOptionLetter) => {
+    setDocxPreview((prev) => {
+      if (!prev) return prev;
+      const targetQuestion = prev.questions.find((q) => q.id === questionId);
+      const matchedOpt = targetQuestion?.options.find(
+        (o) => o.letter.toUpperCase() === letter.toUpperCase()
+      );
+      if (!matchedOpt) return prev;
+
+      const nextAnswerKey = {
+        ...prev.answerKey,
+        [questionId]: {
+          ...(prev.answerKey[questionId] ?? { explanation: '' }),
+          letter: matchedOpt.letter,
+          correctText: matchedOpt.text,
+          explanation:
+            prev.answerKey[questionId]?.explanation || `Correct option is ${matchedOpt.letter}.`,
+          status: 'valid' as const,
+          error: null,
+        },
+      };
+      const nextValidation = {
+        ...prev.validation,
+        [questionId]: {
+          status: 'valid' as const,
+          error: null,
+          rawAnswer: matchedOpt.letter,
+        },
+      };
+      const nextUnresolved = prev.questions
+        .filter((q) => {
+          const k = nextAnswerKey[q.id];
+          return !k?.letter || !q.options.some((o) => o.letter.toUpperCase() === k.letter);
+        })
+        .map((q) => q.id);
+
+      if (nextUnresolved.length === 0) {
+        setErrorMsg(null);
+        setUploadStatus(
+          `All ${prev.count} answer keys in "${prev.fileName}" are now resolved and ready to publish.`
+        );
+      }
+
+      return {
+        ...prev,
+        answerKey: nextAnswerKey,
+        validation: nextValidation,
+        unresolvedQuestionIds: nextUnresolved,
+        hasUnresolved: nextUnresolved.length > 0,
+      };
+    });
+  };
+
+  const handlePublishDocxPreview = async () => {
+    if (!docxPreview || docxPreview.unresolvedQuestionIds.length > 0) return;
+    setPublishingPreview(true);
+    setErrorMsg(null);
+    setUploadStatus(null);
+    try {
+      const verifiedAnswerKey: StoredQuestionBank['answerKey'] = {};
+      for (const q of docxPreview.questions) {
+        const entry = docxPreview.answerKey[q.id];
+        if (!entry?.letter) {
+          throw new Error(`Question ${q.id} does not have a valid answer key.`);
+        }
+        const matchedOpt = q.options.find(
+          (o) => o.letter.toUpperCase() === entry.letter?.toUpperCase()
+        );
+        if (!matchedOpt) {
+          throw new Error(`Question ${q.id} answer "${entry.letter}" does not match available options.`);
+        }
+        verifiedAnswerKey[q.id] = {
+          letter: matchedOpt.letter,
+          correctText: matchedOpt.text,
+          explanation: entry.explanation || `Correct option is ${matchedOpt.letter}.`,
+        };
+      }
+
+      const res = await apiService.uploadDocxQuestions(uploadTarget, docxPreview.fileName, {
+        questions: docxPreview.questions,
+        answerKey: verifiedAnswerKey,
+      });
+      setDocxPreview(null);
       setUploadStatus(
         `Uploaded "${res.fileName}" (${res.count} questions) to ${
           uploadTarget === 'both'
@@ -206,8 +314,7 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'DOCX upload failed.');
     } finally {
-      setUploading(false);
-      e.target.value = '';
+      setPublishingPreview(false);
     }
   };
 
@@ -472,6 +579,18 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
             }`}
           >
             <Puzzle size={15} /> Word Puzzle Question Manager
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('open_world_racing')}
+            data-testid="admin-tab-racing"
+            className={`px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 cursor-pointer ${
+              activeTab === 'open_world_racing'
+                ? 'bg-cyan-600 text-white shadow-lg'
+                : 'bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            <Car size={15} /> Open World Racing – Question Manager
           </button>
         </div>
 
@@ -1324,7 +1443,7 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
                   {uploading ? 'Parsing .docx file...' : 'Choose .docx File to Upload'}
                 </span>
                 <span className="block text-[11px] text-slate-400 mt-1">
-                  Supports A/B/C/D options + Answer key
+                  Previews A/B/C/D options + Answer keys before saving
                 </span>
                 <input
                   type="file"
@@ -1351,6 +1470,151 @@ Answer: B`}
             </div>
 
             <div className="lg:col-span-7 space-y-4">
+              {docxPreview && (
+                <div
+                  data-testid="docx-preview-panel"
+                  className={`rounded-2xl border p-5 space-y-4 ${
+                    docxPreview.hasUnresolved
+                      ? 'bg-slate-900 border-rose-500/60'
+                      : 'bg-slate-900 border-emerald-500/50'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[10px] font-black uppercase tracking-widest text-amber-300">
+                        Preview & Verify Answer Key Before Saving
+                      </p>
+                      <h3 className="text-sm font-black text-white">
+                        {docxPreview.fileName} ({docxPreview.count} questions)
+                      </h3>
+                    </div>
+                    <span
+                      className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase flex items-center gap-1.5 ${
+                        docxPreview.hasUnresolved
+                          ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                          : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                      }`}
+                    >
+                      {docxPreview.hasUnresolved ? (
+                        <>
+                          <AlertTriangle size={12} />
+                          {docxPreview.unresolvedQuestionIds.length} Unresolved Key(s)
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle2 size={12} />
+                          All {docxPreview.count} Keys Valid
+                        </>
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="max-h-[320px] overflow-y-auto space-y-2.5 pr-1">
+                    {docxPreview.questions.map((q) => {
+                      const entry = docxPreview.answerKey?.[q.id];
+                      const valInfo = docxPreview.validation?.[q.id];
+                      const selectedLetter = entry?.letter ?? null;
+                      const isUnresolved =
+                        !selectedLetter ||
+                        valInfo?.status === 'missing' ||
+                        valInfo?.status === 'invalid';
+                      return (
+                        <div
+                          key={q.id}
+                          data-testid={`docx-preview-q-${q.id}`}
+                          className={`p-3 rounded-xl border text-xs space-y-2 ${
+                            isUnresolved
+                              ? 'bg-rose-950/25 border-rose-500/60'
+                              : 'bg-slate-950 border-slate-800'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="font-bold text-white">
+                              Q{q.id}. {q.question}
+                            </p>
+                            <span
+                              data-testid={`docx-preview-ans-${q.id}`}
+                              className={`px-2 py-0.5 rounded text-[10px] font-black shrink-0 ${
+                                isUnresolved
+                                  ? 'bg-rose-500/25 text-rose-200 border border-rose-500/50'
+                                  : 'bg-emerald-500/20 text-emerald-300'
+                              }`}
+                            >
+                              Ans: {selectedLetter ?? 'MISSING'}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            {q.options.map((opt) => {
+                              const isSelected = selectedLetter === opt.letter;
+                              return (
+                                <button
+                                  key={opt.letter}
+                                  type="button"
+                                  onClick={() => handlePreviewAnswerSelect(q.id, opt.letter)}
+                                  className={`text-left px-2.5 py-1.5 rounded-lg border text-[11px] transition-colors cursor-pointer ${
+                                    isSelected
+                                      ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200 font-bold'
+                                      : 'bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-600'
+                                  }`}
+                                >
+                                  {opt.letter}) {opt.text}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {isUnresolved && (
+                            <p className="text-[11px] font-bold text-rose-300 flex items-center gap-1">
+                              <AlertTriangle size={12} />
+                              {valInfo?.error ||
+                                `Question ${q.id}: missing or invalid answer key. Click option A, B, C, or D above to resolve.`}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDocxPreview(null);
+                        setErrorMsg(null);
+                        setUploadStatus(null);
+                      }}
+                      disabled={publishingPreview}
+                      className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-black uppercase cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="publish-docx-btn"
+                      onClick={handlePublishDocxPreview}
+                      disabled={publishingPreview || docxPreview.hasUnresolved}
+                      className={`px-4 py-2 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 transition-colors ${
+                        docxPreview.hasUnresolved || publishingPreview
+                          ? 'bg-slate-700 text-slate-400 cursor-not-allowed'
+                          : 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
+                      }`}
+                    >
+                      <CheckCircle2 size={14} />
+                      {publishingPreview
+                        ? 'Publishing...'
+                        : docxPreview.hasUnresolved
+                        ? 'Resolve Missing Keys to Publish'
+                        : `Publish to ${
+                            uploadTarget === 'both'
+                              ? 'Both Games'
+                              : GAME_LABELS[uploadTarget]
+                          }`}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {(['sat_challenge', 'bird_strike'] as const).map((gid) => {
                 const custom = overview?.customQuestions?.[gid];
                 return (
@@ -1382,24 +1646,38 @@ Answer: B`}
 
                     {custom && custom.questions.length > 0 && (
                       <div className="max-h-[260px] overflow-y-auto space-y-2 pr-1">
-                        {custom.questions.map((q) => (
-                          <div
-                            key={q.id}
-                            className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <p className="font-bold text-white">
-                                Q{q.id}. {q.question}
+                        {custom.questions.map((q) => {
+                          const rawAnsLetter = custom.answerKey?.[q.id]?.letter;
+                          const displayLetter = rawAnsLetter
+                            ? String(rawAnsLetter).trim().toUpperCase()
+                            : null;
+                          return (
+                            <div
+                              key={q.id}
+                              data-testid={`active-bank-${gid}-q-${q.id}`}
+                              className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <p className="font-bold text-white">
+                                  Q{q.id}. {q.question}
+                                </p>
+                                <span
+                                  data-testid={`active-bank-${gid}-ans-${q.id}`}
+                                  className={`px-2 py-0.5 rounded text-[10px] font-black shrink-0 ${
+                                    displayLetter
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : 'bg-rose-500/20 text-rose-300'
+                                  }`}
+                                >
+                                  Ans: {displayLetter ?? 'MISSING'}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-400">
+                                {q.options.map((o) => `${o.letter}) ${o.text}`).join(' · ')}
                               </p>
-                              <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-black shrink-0">
-                                Ans: {custom.answerKey?.[q.id]?.letter ?? '?'}
-                              </span>
                             </div>
-                            <p className="text-[11px] text-slate-400">
-                              {q.options.map((o) => `${o.letter}) ${o.text}`).join(' · ')}
-                            </p>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1412,6 +1690,11 @@ Answer: B`}
         {/* TAB 4: ISOLATED WORD PUZZLE QUESTION MANAGER */}
         {activeTab === 'word_puzzle' && (
           <WordPuzzleManager passcode={passcode || 'ADMIN2026'} />
+        )}
+
+        {/* TAB 5: ISOLATED OPEN WORLD RACING QUESTION MANAGER */}
+        {activeTab === 'open_world_racing' && (
+          <OpenWorldRacingManager passcode={passcode || 'ADMIN2026'} />
         )}
       </div>
     </div>

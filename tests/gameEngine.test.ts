@@ -68,7 +68,24 @@ import {
   parseUploadedWordPuzzleFile,
   validateAndTransformWordPuzzleRows,
 } from '../server/wordPuzzleFileParser.mjs';
+import {
+  CAR_SPECS,
+  ENDPOINT_POSITION,
+  GRAPHICS_PRESETS,
+  RACING_DRIVE_NORMAL_SECONDS,
+  RACING_DRIVE_REPAIR_SECONDS,
+  canStartRacingMatch,
+  computeGearFromSpeed,
+  computeNextPhaseAfterAnswer,
+  computeRacingLeaderboard,
+  filterInterestedVehicles,
+  isOnAsphaltRoad,
+  isPlayerWithinEndpoint,
+  validateRacingQuestionDraft,
+} from '../src/engine/racingEngine.ts';
+import { parseUploadedRacingFile, validateAndTransformRacingRows } from '../server/racingFileParser.mjs';
 import { deflateRawSync } from 'node:zlib';
+import { parseQuestionsFromDocxBuffer } from '../server/docxParser.mjs';
 import {
   BLUE_SLINGSHOT_ORIGIN,
   BirdPhysicsSimulation,
@@ -1301,4 +1318,361 @@ test('wordPuzzleFileParser validates CSV & Excel (.xlsx), rejects invalid rows, 
   assert.equal(xlsxRes.validRows[0].answer, 'CACHING');
   assert.equal(xlsxRes.validRows[0].category, 'Caching');
   assert.equal(xlsxRes.validRows[0].points, 15);
+});
+
+test('racingEngine enforces mandatory multiplayer, 5 car specs, 20s/15s breakdown-repair transitions, and endpoint completion', () => {
+  // 5 distinct car specs
+  assert.equal(Object.keys(CAR_SPECS).length, 5);
+  assert.ok(CAR_SPECS.supercar.maxSpeedKmh > CAR_SPECS.suv.maxSpeedKmh);
+  assert.ok(CAR_SPECS.muscle.massKg > CAR_SPECS.supercar.massKg);
+  assert.equal(computeGearFromSpeed(0), 'N');
+  assert.equal(computeGearFromSpeed(45), '2');
+  assert.equal(computeGearFromSpeed(10, true), 'R');
+
+  // Mandatory multiplayer start rules
+  const hostOnly = [
+    { playerId: 'h', studentName: 'Host', carType: 'sports' as const, carColor: '#2563eb', isCreator: true, isReady: true, connected: true },
+  ];
+  assert.equal(canStartRacingMatch(hostOnly, 'h').canStart, false);
+
+  const twoPlayersUnready = [
+    ...hostOnly,
+    { playerId: 'p2', studentName: 'Racer2', carType: 'supercar' as const, carColor: '#e11d48', isCreator: false, isReady: false, connected: true },
+  ];
+  assert.equal(canStartRacingMatch(twoPlayersUnready, 'h').canStart, false);
+
+  const twoPlayersReady = twoPlayersUnready.map((p) => ({ ...p, isReady: true }));
+  assert.equal(canStartRacingMatch(twoPlayersReady, 'h').canStart, true);
+
+  // Gameplay phase state machine: wrong answer does NOT skip & sets 15s recovery duration
+  assert.deepEqual(
+    computeNextPhaseAfterAnswer({ isCorrect: false, currentQuestionIndex: 1, totalQuestions: 5 }),
+    { nextPhase: 'breakdown', nextQuestionIndex: 1, driveDurationSeconds: RACING_DRIVE_REPAIR_SECONDS }
+  );
+  assert.deepEqual(
+    computeNextPhaseAfterAnswer({ isCorrect: true, currentQuestionIndex: 1, totalQuestions: 5 }),
+    { nextPhase: 'driving', nextQuestionIndex: 2, driveDurationSeconds: RACING_DRIVE_NORMAL_SECONDS }
+  );
+  assert.deepEqual(
+    computeNextPhaseAfterAnswer({ isCorrect: true, currentQuestionIndex: 4, totalQuestions: 5 }),
+    { nextPhase: 'final_drive', nextQuestionIndex: 5, driveDurationSeconds: RACING_DRIVE_NORMAL_SECONDS }
+  );
+
+  // Endpoint & interest culling
+  assert.equal(isPlayerWithinEndpoint(ENDPOINT_POSITION.x, ENDPOINT_POSITION.z), true);
+  assert.equal(isPlayerWithinEndpoint(0, 240), false);
+
+  const nearby = filterInterestedVehicles(
+    { x: 0, z: 0 },
+    [
+      { playerId: 'me', carType: 'sports', carColor: '#000', posX: 0, posY: 0, posZ: 0, rotY: 0, speedKmh: 0, gear: 1, steeringAngle: 0, isBraking: false, isDamaged: false, repairProgress: 100, updatedAt: 1 },
+      { playerId: 'close', carType: 'suv', carColor: '#0f0', posX: 50, posY: 0, posZ: 50, rotY: 0, speedKmh: 50, gear: 2, steeringAngle: 0, isBraking: false, isDamaged: false, repairProgress: 100, updatedAt: 1 },
+      { playerId: 'far', carType: 'muscle', carColor: '#f00', posX: 450, posY: 0, posZ: 450, rotY: 0, speedKmh: 90, gear: 3, steeringAngle: 0, isBraking: false, isDamaged: false, repairProgress: 100, updatedAt: 1 },
+    ],
+    'me',
+    200
+  );
+  assert.deepEqual(nearby.map((v) => v.playerId), ['close']);
+
+  const ranked = computeRacingLeaderboard([
+    { playerId: 'p2', studentName: 'B', carType: 'sedan', currentQuestionIndex: 5, totalQuestions: 5, correctCount: 5, wrongAttempts: 1, repairCount: 1, score: 50, phase: 'completed', reachedEndpoint: true, finishPosition: 2 },
+    { playerId: 'p1', studentName: 'A', carType: 'supercar', currentQuestionIndex: 5, totalQuestions: 5, correctCount: 5, wrongAttempts: 0, repairCount: 0, score: 60, phase: 'completed', reachedEndpoint: true, finishPosition: 1 },
+  ]);
+  assert.equal(ranked[0].playerId, 'p1');
+  assert.equal(ranked[0].rank, 1);
+
+  assert.equal(
+    validateRacingQuestionDraft({
+      question: 'Which layer distributes HTTP traffic across servers?',
+      optionA: 'DB',
+      optionB: 'Load Balancer',
+      optionC: 'Cache',
+      optionD: 'DNS',
+      correctAnswer: 'B',
+      category: 'Load Balancing',
+      difficulty: 'Medium',
+      points: 10,
+    }).valid,
+    true
+  );
+});
+
+test('racingFileParser validates CSV MCQ rows, rejects bad options, and skips duplicates', () => {
+  const csvSample = [
+    'question,option_a,option_b,option_c,option_d,correct_answer,category,difficulty,points',
+    '"Which technique distributes network traffic across servers?","Caching","Load Balancing","Sharding","Rate Limiting","B","Load Balancing","Medium",10',
+    '"Which technique distributes network traffic across servers?","Caching","Load Balancing","Sharding","Rate Limiting","B","Load Balancing","Medium",10',
+    '"Bad?","A","B","C","D","Z","API","Easy",10',
+  ].join('\n');
+
+  const rows = parseCsvText(csvSample);
+  const res = validateAndTransformRacingRows(rows);
+  assert.equal(res.ok, true);
+  assert.equal(res.validRows.length, 1);
+  assert.equal(res.duplicateInFileCount, 1);
+  assert.equal(res.failedRows.length, 2);
+
+  const fileRes = parseUploadedRacingFile({ fileName: 'bad.txt', csvText: csvSample });
+  // Because csvText is provided in fallback, format parses unless extension check expects .csv; test explicit binary missing:
+  assert.equal(parseUploadedRacingFile({ fileName: 'bad.pdf' }).ok, false);
+  assert.equal(fileRes.ok, true);
+});
+
+function buildMinimalDocxBufferFromParagraphs(paragraphs: string[]): Buffer {
+  const xmlEsc = (s: string) =>
+    s
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  const docXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+    paragraphs.map((p) => `<w:p><w:r><w:t>${xmlEsc(p)}</w:t></w:r></w:p>`).join('') +
+    '</w:body></w:document>';
+
+  const nameBuf = Buffer.from('word/document.xml', 'utf8');
+  const rawXml = Buffer.from(docXml, 'utf8');
+  const compressed = deflateRawSync(rawXml);
+
+  // Local file header (30 bytes + name)
+  const lh = Buffer.alloc(30 + nameBuf.length);
+  lh.writeUInt32LE(0x04034b50, 0);
+  lh.writeUInt16LE(20, 4);
+  lh.writeUInt16LE(0, 6);
+  lh.writeUInt16LE(8, 8); // deflate
+  lh.writeUInt32LE(0, 14);
+  lh.writeUInt32LE(compressed.length, 18);
+  lh.writeUInt32LE(rawXml.length, 22);
+  lh.writeUInt16LE(nameBuf.length, 26);
+  lh.writeUInt16LE(0, 28);
+  nameBuf.copy(lh, 30);
+
+  // Central directory header (46 bytes + name)
+  const cdOffset = lh.length + compressed.length;
+  const cd = Buffer.alloc(46 + nameBuf.length);
+  cd.writeUInt32LE(0x02014b50, 0);
+  cd.writeUInt16LE(20, 4);
+  cd.writeUInt16LE(20, 6);
+  cd.writeUInt16LE(0, 8);
+  cd.writeUInt16LE(8, 10); // deflate
+  cd.writeUInt32LE(compressed.length, 20);
+  cd.writeUInt32LE(rawXml.length, 24);
+  cd.writeUInt16LE(nameBuf.length, 28);
+  cd.writeUInt32LE(0, 42); // local header offset
+  nameBuf.copy(cd, 46);
+
+  // End of central directory (22 bytes)
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(cdOffset, 16);
+
+  return Buffer.concat([lh, compressed, cd, eocd]);
+}
+
+test('DOCX parser extracts exact 10-question sequence B,C,D,A,B,D,C,B,A,D across formats and evaluates student answers accurately', () => {
+  const docxBuf = buildMinimalDocxBufferFromParagraphs([
+    'Question 1',
+    'Which technology translates domain names into IP addresses?',
+    'A) Database',
+    'B) DNS',
+    'C) Caching',
+    'D) CDN',
+    'Answer: B',
+
+    '2. What is 2 + 2?',
+    'A) 2',
+    'B) 3',
+    'C) 4',
+    'D) 5',
+    'Correct Answer: C',
+
+    '3. Pick the fourth Greek letter.',
+    'A) Alpha',
+    'B) Beta',
+    'C) Gamma',
+    'D) Delta',
+    'Answer Key: D',
+
+    '4. Which number is smallest?',
+    'A) 1',
+    'B) 5',
+    'C) 9',
+    'D) 12',
+    'Ans: A',
+
+    '5. Solve 3x + 2 = 14. What is x?',
+    'A) 3',
+    'B) 4',
+    'C) 5',
+    'D) 6',
+    'Correct Answer: Option B',
+
+    '6. What is 50 + 50?',
+    'A) 80',
+    'B) 90',
+    'C) 95',
+    'D) 100',
+    'Ans. D - because 50 plus 50 equals 100',
+
+    '7. Which protocol handles secure web traffic?',
+    'A) FTP',
+    'B) SMTP',
+    'C) HTTPS',
+    'D) Telnet',
+    'Correct Option: Option c',
+
+    '8. Which value comes second? A) 1 B) 2 C) 3 D) 4 Answer: B',
+
+    '9. Which planet is closest to the Sun?',
+    'A) Mercury',
+    'B) Venus',
+    'C) Earth',
+    'D) Mars',
+    'Correct Answer: Mercury',
+
+    '10. Compute 10 x 4.',
+    '(A) 10',
+    '(B) 20',
+    '(C) 30',
+    '(D) 40',
+    'Key: (d)',
+  ]);
+
+  const parsed = parseQuestionsFromDocxBuffer(docxBuf);
+  assert.equal(parsed.questions.length, 10);
+  assert.equal(parsed.hasUnresolved, false);
+  assert.deepEqual(parsed.unresolvedQuestionIds, []);
+
+  const expectedSequence = ['B', 'C', 'D', 'A', 'B', 'D', 'C', 'B', 'A', 'D'] as const;
+  const extractedSequence = parsed.questions.map((q) => parsed.answerKey[q.id]?.letter);
+  assert.deepEqual(extractedSequence, expectedSequence);
+
+  // Q6 explanation commentary must NOT replace option D text ("100") as correctText
+  assert.equal(parsed.answerKey[6].correctText, '100');
+
+  // Verify student evaluation & scoring against uploaded question bank in simulated browser storage
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  const originalLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  const mem = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+    removeItem: (k: string) => {
+      mem.delete(k);
+    },
+  };
+  (globalThis as { window?: unknown }).window = { localStorage: mockStorage };
+  (globalThis as { localStorage?: unknown }).localStorage = mockStorage;
+
+  try {
+    setStoredCustomQuestionBank('sat_challenge', {
+      fileName: 'mixed_test_10.docx',
+      uploadedAt: Date.now(),
+      questions: parsed.questions,
+      answerKey: parsed.answerKey,
+    });
+
+    for (let i = 0; i < expectedSequence.length; i++) {
+      const qId = i + 1;
+      const expectedLetter = expectedSequence[i];
+      const rightRes = evaluateAnswerLocally(qId, expectedLetter, 'sat_challenge');
+      assert.equal(rightRes.isCorrect, true, `Q${qId} expected ${expectedLetter} to evaluate correct`);
+      assert.equal(rightRes.correctOption, expectedLetter);
+
+      const wrongLetter = expectedLetter === 'A' ? 'B' : 'A';
+      const wrongRes = evaluateAnswerLocally(qId, wrongLetter, 'sat_challenge');
+      assert.equal(wrongRes.isCorrect, false, `Q${qId} expected ${wrongLetter} to evaluate incorrect`);
+      assert.equal(wrongRes.correctOption, expectedLetter);
+    }
+  } finally {
+    setStoredCustomQuestionBank('sat_challenge', null);
+    (globalThis as { window?: unknown }).window = originalWindow;
+    (globalThis as { localStorage?: unknown }).localStorage = originalLocalStorage;
+  }
+});
+
+test('DOCX parser supports end-of-document Answer Key list and never defaults missing/invalid keys to A', () => {
+  const bottomKeyBuf = buildMinimalDocxBufferFromParagraphs([
+    '1. First question?',
+    'A) One',
+    'B) Two',
+    'C) Three',
+    'D) Four',
+    '2. Second question?',
+    'A) Red',
+    'B) Blue',
+    'C) Green',
+    'D) Gold',
+    'Answer Key:',
+    '1. B',
+    'Q2: Option D',
+  ]);
+  const bottomParsed = parseQuestionsFromDocxBuffer(bottomKeyBuf);
+  assert.deepEqual(
+    bottomParsed.questions.map((q) => bottomParsed.answerKey[q.id]?.letter),
+    ['B', 'D']
+  );
+
+  // Missing + invalid keys must fail strict publish parse, never default to 'A'
+  const unresolvedBuf = buildMinimalDocxBufferFromParagraphs([
+    'Question 1',
+    'Solve 3x + 2 = 14.',
+    'A) 3',
+    'B) 4',
+    'C) 5',
+    'D) 6',
+    'Answer: B',
+
+    'Question 2',
+    'Question missing answer key?',
+    'A) First',
+    'B) Second',
+    'C) Third',
+    'D) Fourth',
+
+    'Question 3',
+    'Question with invalid key?',
+    'A) Up',
+    'B) Down',
+    'C) Left',
+    'D) Right',
+    'Answer: Option E',
+  ]);
+
+  assert.throws(
+    () => parseQuestionsFromDocxBuffer(unresolvedBuf),
+    /Missing or invalid answer keys/i
+  );
+
+  const preview = parseQuestionsFromDocxBuffer(unresolvedBuf, { allowUnresolved: true });
+  assert.equal(preview.questions.length, 3);
+  assert.equal(preview.answerKey[1].letter, 'B');
+  assert.equal(preview.answerKey[2].letter, null);
+  assert.equal(preview.answerKey[3].letter, null);
+  assert.equal(preview.validation[1].status, 'valid');
+  assert.equal(preview.validation[2].status, 'missing');
+  assert.equal(preview.validation[3].status, 'invalid');
+  assert.deepEqual(preview.unresolvedQuestionIds, [2, 3]);
+});
+
+test('racingEngine graphics presets and asphalt road surface detection behave deterministically', () => {
+  assert.deepEqual(Object.keys(GRAPHICS_PRESETS), ['low', 'medium', 'high', 'ultra']);
+  assert.equal(GRAPHICS_PRESETS.low.shadows, false);
+  assert.equal(GRAPHICS_PRESETS.low.envReflections, false);
+  assert.equal(GRAPHICS_PRESETS.high.shadows, true);
+  assert.equal(GRAPHICS_PRESETS.ultra.shadows, true);
+  assert.ok(GRAPHICS_PRESETS.ultra.maxDrawDist > GRAPHICS_PRESETS.high.maxDrawDist);
+  assert.ok(GRAPHICS_PRESETS.high.maxDrawDist > GRAPHICS_PRESETS.low.maxDrawDist);
+
+  // Main N-S / E-W boulevards (coords: -360, -240, -120, 0, 120, 240, 360) are asphalt
+  assert.equal(isOnAsphaltRoad(0, 240), true);
+  assert.equal(isOnAsphaltRoad(-3.4, 240), true);
+  assert.equal(isOnAsphaltRoad(120, -45), true);
+  // Center of an interior block (-60, 60) is off asphalt
+  assert.equal(isOnAsphaltRoad(-60, 60), false);
 });

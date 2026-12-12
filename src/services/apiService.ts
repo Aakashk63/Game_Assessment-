@@ -80,6 +80,33 @@ export interface LiveAssessmentSession {
   updatedAt: number;
 }
 
+export interface DocxAnswerValidation {
+  status: 'valid' | 'missing' | 'invalid';
+  error: string | null;
+  rawAnswer?: string;
+}
+
+export interface DocxPreviewResponse {
+  ok: boolean;
+  fileName: string;
+  count: number;
+  questions: SatQuestion[];
+  answerKey: Record<
+    number,
+    {
+      letter: SatOptionLetter | null;
+      correctText?: string;
+      explanation: string;
+      status?: 'valid' | 'missing' | 'invalid';
+      error?: string | null;
+      rawAnswer?: string;
+    }
+  >;
+  validation: Record<number, DocxAnswerValidation>;
+  unresolvedQuestionIds: number[];
+  hasUnresolved: boolean;
+}
+
 export interface AdminOverviewData {
   storage?: 'supabase' | 'local';
   members: AdminMemberSummary[];
@@ -474,11 +501,31 @@ export const apiService = {
             if (row.game_id === 'sat_challenge' || row.game_id === 'bird_strike') {
               const gid = row.game_id as 'sat_challenge' | 'bird_strike';
               const qs = (row.questions as SatQuestion[]) ?? [];
+              const rawKey = (row.answer_key as StoredQuestionBank['answerKey']) ?? {};
+              const normalizedKey: StoredQuestionBank['answerKey'] = {};
+              for (const q of qs) {
+                const entry = rawKey[q.id];
+                if (entry) {
+                  const normLetter = String(entry.letter || '')
+                    .trim()
+                    .toUpperCase() as SatOptionLetter;
+                  const matchedOpt = q.options.find(
+                    (o) => o.letter.toUpperCase() === normLetter
+                  );
+                  if (matchedOpt || normLetter) {
+                    normalizedKey[q.id] = {
+                      ...entry,
+                      letter: (matchedOpt?.letter || normLetter) as SatOptionLetter,
+                      correctText: matchedOpt?.text || entry.correctText || '',
+                    };
+                  }
+                }
+              }
               const bank: StoredQuestionBank & { count: number } = {
                 fileName: String(row.file_name),
                 uploadedAt: row.uploaded_at ? new Date(String(row.uploaded_at)).getTime() : Date.now(),
                 questions: qs,
-                answerKey: (row.answer_key as StoredQuestionBank['answerKey']) ?? {},
+                answerKey: normalizedKey,
                 count: qs.length,
               };
               customQuestions[gid] = bank;
@@ -630,20 +677,48 @@ export const apiService = {
     };
   },
 
+  async previewDocxQuestions(
+    fileName: string,
+    dataBase64: string
+  ): Promise<DocxPreviewResponse> {
+    const res = await fetch('/api/admin/questions/preview-docx', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileName, dataBase64 }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to parse .docx preview.');
+    }
+    return data as DocxPreviewResponse;
+  },
+
   async uploadDocxQuestions(
     targetGame: QuestionBankGameId | 'both',
     fileName: string,
-    dataBase64: string
+    payload:
+      | string
+      | {
+          dataBase64?: string;
+          questions?: SatQuestion[];
+          answerKey?: StoredQuestionBank['answerKey'];
+          overrides?: Record<number, SatOptionLetter>;
+        }
   ): Promise<{
     fileName: string;
     count: number;
     questions: SatQuestion[];
-    answerKey: Record<number, { letter: SatOptionLetter; explanation: string }>;
+    answerKey: StoredQuestionBank['answerKey'];
   }> {
+    const bodyPayload =
+      typeof payload === 'string'
+        ? { targetGame, fileName, dataBase64: payload }
+        : { targetGame, fileName, ...payload };
+
     const res = await fetch('/api/admin/questions/upload-docx', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetGame, fileName, dataBase64 }),
+      body: JSON.stringify(bodyPayload),
     });
     const data = await res.json();
     if (!res.ok) {

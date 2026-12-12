@@ -45,16 +45,29 @@ export function evaluateAnswerLocally(
     const customQ = customBank.questions.find((q) => q.id === questionId);
     const customKey = customBank.answerKey?.[questionId];
     if (customQ && customKey) {
-      const correctOpt = customQ.options.find((o) => o.letter === customKey.letter);
-      const correctText = customKey.correctText ?? correctOpt?.text ?? '';
+      const normalizedKeyLetter = String(customKey.letter || '')
+        .trim()
+        .toUpperCase() as SatOptionLetter;
+      const normalizedSelected = String(selectedOption || '')
+        .trim()
+        .toUpperCase() as SatOptionLetter;
+      const correctOpt = customQ.options.find(
+        (o) => o.letter.toUpperCase() === normalizedKeyLetter
+      );
+      const correctText =
+        customKey.correctText && customKey.correctText.trim()
+          ? customKey.correctText
+          : correctOpt?.text ?? '';
       const submittedText =
-        selectedText ?? customQ.options.find((o) => o.letter === selectedOption)?.text ?? '';
+        selectedText ??
+        customQ.options.find((o) => o.letter.toUpperCase() === normalizedSelected)?.text ??
+        '';
       const isCorrect = correctText
         ? normalizeAnswerText(submittedText) === normalizeAnswerText(correctText)
-        : selectedOption === customKey.letter;
+        : normalizedSelected === normalizedKeyLetter;
       return {
         isCorrect,
-        correctOption: customKey.letter,
+        correctOption: (correctOpt?.letter || normalizedKeyLetter) as SatOptionLetter,
         correctText,
         explanation: customKey.explanation ?? '',
       };

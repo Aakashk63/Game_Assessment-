@@ -19,8 +19,10 @@ import {
 import { CURRICULA } from './data/curricula';
 import { DEFAULT_TUG_SETTINGS } from './engine/tugEngine';
 import { audioService } from './services/audioService';
+import { racingAudioService } from './services/racingAudioService';
 import { birdBattleRoomService } from './services/birdBattleRoomService';
 import { refreshQuestionBankFromServer } from './services/questionBankService';
+import { racingService } from './services/racingService';
 import { satRoomService } from './services/satRoomService';
 import {
   createPlayerSession,
@@ -41,6 +43,11 @@ import {
   SubjectId,
   TugSettings,
 } from './types/game';
+import type {
+  RacingCarType,
+  RacingRoomState,
+  RacingSessionState,
+} from './engine/racingEngine';
 
 const CharacterSelection = lazy(() =>
   import('./components/CharacterSelection').then((m) => ({ default: m.CharacterSelection }))
@@ -54,6 +61,12 @@ const BirdStrikeGame = lazy(() =>
 const WordPuzzleGame = lazy(() =>
   import('./components/WordPuzzleGame').then((m) => ({ default: m.WordPuzzleGame }))
 );
+const OpenWorldRacingLobby = lazy(() =>
+  import('./components/OpenWorldRacingLobby').then((m) => ({ default: m.OpenWorldRacingLobby }))
+);
+const OpenWorldRacingGame = lazy(() =>
+  import('./components/OpenWorldRacingGame').then((m) => ({ default: m.OpenWorldRacingGame }))
+);
 const AdminPanel = lazy(() =>
   import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel }))
 );
@@ -66,6 +79,7 @@ const GAME_ROUTE_MAP: Record<string, GameId> = {
   '/sat-challenge': 'sat_challenge',
   '/bird-strike': 'bird_strike',
   '/word-puzzle': 'word_puzzle',
+  '/open-world-racing': 'open_world_racing',
 };
 
 const GAME_TO_PATH: Record<GameId, string> = {
@@ -76,6 +90,7 @@ const GAME_TO_PATH: Record<GameId, string> = {
   sat_challenge: '/sat-challenge',
   bird_strike: '/bird-strike',
   word_puzzle: '/word-puzzle',
+  open_world_racing: '/open-world-racing',
 };
 
 function getPathForScreen(screen: Screen, gameId: GameId | null): string {
@@ -106,6 +121,9 @@ function getPathForScreen(screen: Screen, gameId: GameId | null): string {
       return '/bird-strike';
     case Screen.WORD_PUZZLE:
       return '/word-puzzle';
+    case Screen.OPEN_WORLD_RACING_LOBBY:
+    case Screen.OPEN_WORLD_RACING_GAME:
+      return '/open-world-racing';
     case Screen.PLAYER_REGISTRATION:
     case Screen.GAME_INSTRUCTIONS:
       return gameId ? GAME_TO_PATH[gameId] : '/homepage';
@@ -158,6 +176,8 @@ function resolveScreenForActiveSession(session: PlayerSession): Screen {
       return session.roomId ? Screen.BIRD_STRIKE_GAME : Screen.BIRD_STRIKE_LOBBY;
     case 'word_puzzle':
       return Screen.WORD_PUZZLE;
+    case 'open_world_racing':
+      return session.roomId ? Screen.OPEN_WORLD_RACING_GAME : Screen.OPEN_WORLD_RACING_LOBBY;
     case 'tug_of_war':
       return Screen.TUG_CURRICULUM;
     case 'online_tug':
@@ -179,6 +199,10 @@ export function App() {
   });
   const [activeSatRoom, setActiveSatRoom] = useState<SatBattleRoom | null>(null);
   const [activeBirdRoom, setActiveBirdRoom] = useState<BirdBattleRoom | null>(null);
+  const [activeRacingRoom, setActiveRacingRoom] = useState<RacingRoomState | null>(null);
+  const [activeRacingSession, setActiveRacingSession] = useState<RacingSessionState | null>(null);
+  const [activeRacingCar, setActiveRacingCar] = useState<RacingCarType>('sports');
+  const [activeRacingColor, setActiveRacingColor] = useState<string>('#2563eb');
   const [screen, setScreen] = useState<Screen>(() => {
     const savedKey = localStorage.getItem('edugames_active_key');
     return resolveInitialScreen(Boolean(savedKey), getActiveSession());
@@ -267,11 +291,32 @@ export function App() {
           setScreen(Screen.BIRD_STRIKE_LOBBY);
         }
       });
+    } else if (
+      activeSession?.selectedGame === 'open_world_racing' &&
+      activeSession.roomId &&
+      !activeRacingRoom
+    ) {
+      racingService.getRoomState(activeSession.roomId, activeSession.playerId).then((res) => {
+        if (cancelled) return;
+        if (res.room && res.room.status !== 'abandoned') {
+          setActiveRacingRoom(res.room);
+          setActiveRacingSession(res.session);
+          if (res.room.status === 'lobby') {
+            setScreen(Screen.OPEN_WORLD_RACING_LOBBY);
+          } else {
+            setScreen(Screen.OPEN_WORLD_RACING_GAME);
+          }
+        } else {
+          setScreen(Screen.OPEN_WORLD_RACING_LOBBY);
+        }
+      }).catch(() => {
+        if (!cancelled) setScreen(Screen.OPEN_WORLD_RACING_LOBBY);
+      });
     }
     return () => {
       cancelled = true;
     };
-  }, [activeSession, activeSatRoom, activeBirdRoom, screen]);
+  }, [activeSession, activeSatRoom, activeBirdRoom, activeRacingRoom, screen]);
 
   useEffect(() => {
     const onFs = () => setIsFullscreen(document.fullscreenElement === rootRef.current);
@@ -283,6 +328,7 @@ export function App() {
     const next = !isMuted;
     setIsMuted(next);
     audioService.setMuted(next);
+    racingAudioService.setMuted(next);
   };
 
   const handleToggleFullscreen = async () => {
@@ -372,6 +418,9 @@ export function App() {
       case 'word_puzzle':
         setScreen(Screen.WORD_PUZZLE);
         break;
+      case 'open_world_racing':
+        setScreen(Screen.OPEN_WORLD_RACING_LOBBY);
+        break;
     }
   };
 
@@ -382,6 +431,8 @@ export function App() {
     setActiveSession(null);
     setActiveSatRoom(null);
     setActiveBirdRoom(null);
+    setActiveRacingRoom(null);
+    setActiveRacingSession(null);
     setPendingGame(null);
     setIsPaused(false);
     setScreen(Screen.DASHBOARD);
@@ -446,6 +497,7 @@ export function App() {
             onSelectSatChallenge={() => startRegistrationForGame('sat_challenge')}
             onSelectBirdStrike={() => startRegistrationForGame('bird_strike')}
             onSelectWordPuzzle={() => startRegistrationForGame('word_puzzle')}
+            onSelectOpenWorldRacing={() => startRegistrationForGame('open_world_racing')}
           />
         )}
 
@@ -680,6 +732,59 @@ export function App() {
             }
           >
             <WordPuzzleGame session={activeSession} onExit={returnToDashboard} />
+          </Suspense>
+        )}
+
+        {screen === Screen.OPEN_WORLD_RACING_LOBBY && activeSession && (
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center bg-slate-950 text-sm font-black uppercase tracking-widest text-cyan-400">
+                Loading Open World Garage &amp; Multiplayer Lobby...
+              </div>
+            }
+          >
+            <OpenWorldRacingLobby
+              session={activeSession}
+              initialRoom={activeRacingRoom}
+              onEnterRace={(room, rSess, car, col) => {
+                const updated = updateSessionRoomTeam(activeSession, room.roomCode, activeSession.teamId);
+                setActiveSession(updated);
+                setActiveRacingRoom(room);
+                setActiveRacingSession(rSess);
+                setActiveRacingCar(car);
+                setActiveRacingColor(col);
+                setScreen(Screen.OPEN_WORLD_RACING_GAME);
+              }}
+              onBack={returnToDashboard}
+            />
+          </Suspense>
+        )}
+
+        {screen === Screen.OPEN_WORLD_RACING_GAME && activeSession && !activeRacingRoom && (
+          <div className="flex-1 bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center space-y-3">
+            <div className="w-10 h-10 rounded-full border-4 border-cyan-400 border-t-transparent animate-spin" />
+            <p className="text-sm font-black uppercase tracking-widest text-cyan-300">
+              Restoring open-world racing session...
+            </p>
+          </div>
+        )}
+
+        {screen === Screen.OPEN_WORLD_RACING_GAME && activeSession && activeRacingRoom && (
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center bg-slate-950 text-sm font-black uppercase tracking-widest text-cyan-400">
+                Launching 3D Open World Metropolis...
+              </div>
+            }
+          >
+            <OpenWorldRacingGame
+              initialRoom={activeRacingRoom}
+              initialSession={activeRacingSession}
+              playerSession={activeSession}
+              initialCar={activeRacingCar}
+              initialColor={activeRacingColor}
+              onExit={returnToDashboard}
+            />
           </Suspense>
         )}
 
