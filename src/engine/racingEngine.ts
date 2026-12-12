@@ -98,7 +98,7 @@ export const GRAPHICS_PRESETS: Record<RacingGraphicsPreset, GraphicsPresetConfig
 export const RACING_DRIVE_NORMAL_SECONDS = 20;
 export const RACING_DRIVE_REPAIR_SECONDS = 15;
 export const RACING_MIN_PLAYERS = 2;
-export const RACING_MAX_PLAYERS = 16;
+export const RACING_MAX_PLAYERS = 50;
 
 export const WORLD_HALF_EXTENT = 950;
 // Giant London Roundabout Plaza after crossing Tower Bridge
@@ -129,7 +129,7 @@ export interface CarSpec {
   defaultColor: string;
 }
 
-export const CAR_WORLD_SCALE = 1.28;
+export const CAR_WORLD_SCALE = 1.52;
 
 export const CAR_SPECS: Record<RacingCarType, CarSpec> = {
   sports: {
@@ -146,13 +146,13 @@ export const CAR_SPECS: Record<RacingCarType, CarSpec> = {
     brakingStat: 88,
     suspensionStiffness: 38,
     suspensionDamping: 4.5,
-    suspensionRestLength: 0.43,
+    suspensionRestLength: 0.51,
     rollInfluence: 0.08,
     frictionSlip: 2.35,
     maxSteerRad: 0.54,
-    chassisSize: [2.46, 0.72, 5.57],
-    wheelRadius: 0.46,
-    wheelWidth: 0.36,
+    chassisSize: [2.92, 0.86, 6.61],
+    wheelRadius: 0.55,
+    wheelWidth: 0.43,
     defaultColor: '#f8fafc',
   },
   supercar: {
@@ -169,13 +169,13 @@ export const CAR_SPECS: Record<RacingCarType, CarSpec> = {
     brakingStat: 94,
     suspensionStiffness: 46,
     suspensionDamping: 5.2,
-    suspensionRestLength: 0.36,
+    suspensionRestLength: 0.43,
     rollInfluence: 0.05,
     frictionSlip: 2.55,
     maxSteerRad: 0.52,
-    chassisSize: [2.61, 0.62, 5.73],
-    wheelRadius: 0.45,
-    wheelWidth: 0.41,
+    chassisSize: [3.10, 0.74, 6.80],
+    wheelRadius: 0.53,
+    wheelWidth: 0.49,
     defaultColor: '#f97316',
   },
   muscle: {
@@ -192,13 +192,13 @@ export const CAR_SPECS: Record<RacingCarType, CarSpec> = {
     brakingStat: 76,
     suspensionStiffness: 30,
     suspensionDamping: 3.6,
-    suspensionRestLength: 0.48,
+    suspensionRestLength: 0.57,
     rollInfluence: 0.14,
     frictionSlip: 1.95,
     maxSteerRad: 0.5,
-    chassisSize: [2.56, 0.79, 5.89],
-    wheelRadius: 0.49,
-    wheelWidth: 0.38,
+    chassisSize: [3.04, 0.94, 6.99],
+    wheelRadius: 0.58,
+    wheelWidth: 0.45,
     defaultColor: '#94a3b8',
   },
   suv: {
@@ -215,13 +215,13 @@ export const CAR_SPECS: Record<RacingCarType, CarSpec> = {
     brakingStat: 82,
     suspensionStiffness: 26,
     suspensionDamping: 4.0,
-    suspensionRestLength: 0.61,
+    suspensionRestLength: 0.72,
     rollInfluence: 0.15,
     frictionSlip: 2.2,
     maxSteerRad: 0.56,
-    chassisSize: [2.71, 1.07, 6.04],
-    wheelRadius: 0.56,
-    wheelWidth: 0.41,
+    chassisSize: [3.22, 1.27, 7.17],
+    wheelRadius: 0.66,
+    wheelWidth: 0.49,
     defaultColor: '#10b981',
   },
   sedan: {
@@ -238,13 +238,13 @@ export const CAR_SPECS: Record<RacingCarType, CarSpec> = {
     brakingStat: 92,
     suspensionStiffness: 34,
     suspensionDamping: 4.2,
-    suspensionRestLength: 0.46,
+    suspensionRestLength: 0.55,
     rollInfluence: 0.09,
     frictionSlip: 2.28,
     maxSteerRad: 0.56,
-    chassisSize: [2.41, 0.79, 5.7],
-    wheelRadius: 0.45,
-    wheelWidth: 0.32,
+    chassisSize: [2.86, 0.94, 6.77],
+    wheelRadius: 0.53,
+    wheelWidth: 0.38,
     defaultColor: '#dc2626',
   },
   polycraft: {
@@ -261,13 +261,13 @@ export const CAR_SPECS: Record<RacingCarType, CarSpec> = {
     brakingStat: 92,
     suspensionStiffness: 42,
     suspensionDamping: 4.8,
-    suspensionRestLength: 0.38,
+    suspensionRestLength: 0.45,
     rollInfluence: 0.06,
     frictionSlip: 2.48,
     maxSteerRad: 0.53,
-    chassisSize: [2.56, 0.72, 5.84],
-    wheelRadius: 0.47,
-    wheelWidth: 0.38,
+    chassisSize: [3.04, 0.86, 6.94],
+    wheelRadius: 0.56,
+    wheelWidth: 0.45,
     defaultColor: '#84cc16',
   },
   amg_gt3: {
@@ -284,13 +284,13 @@ export const CAR_SPECS: Record<RacingCarType, CarSpec> = {
     brakingStat: 97,
     suspensionStiffness: 48,
     suspensionDamping: 5.4,
-    suspensionRestLength: 0.36,
+    suspensionRestLength: 0.43,
     rollInfluence: 0.04,
     frictionSlip: 2.68,
     maxSteerRad: 0.52,
-    chassisSize: [2.62, 0.68, 5.99],
-    wheelRadius: 0.45,
-    wheelWidth: 0.4,
+    chassisSize: [3.11, 0.81, 7.11],
+    wheelRadius: 0.53,
+    wheelWidth: 0.48,
     defaultColor: '#1e3a8a',
   },
 };
@@ -428,11 +428,11 @@ export function getRacingSpawnTransform(slotIndex: number): {
   const safe = Math.max(0, slotIndex);
   const col = safe % 2;
   const row = Math.floor(safe / 2);
-  const xOffsets = [-502.3, -497.9];
+  const xOffsets = [-503.0, -497.0];
   return {
     x: xOffsets[col],
-    y: 1.08,
-    z: -432 + row * 8.6,
+    y: 1.25,
+    z: -432 + row * 11.5,
     rotY: Math.PI,
   };
 }
@@ -753,15 +753,20 @@ export function filterInterestedVehicles(
   myPos: { x: number; z: number },
   allVehicles: RacingVehicleTelemetry[],
   myPlayerId: string,
-  maxRadius = 420,
+  maxRadius = 380,
+  maxVisible = 18,
 ): RacingVehicleTelemetry[] {
   const maxR2 = maxRadius * maxRadius;
-  return allVehicles.filter((v) => {
-    if (v.playerId === myPlayerId) return false;
-    const dx = v.posX - myPos.x;
-    const dz = v.posZ - myPos.z;
-    return dx * dx + dz * dz <= maxR2;
-  });
+  return allVehicles
+    .map((v) => {
+      const dx = v.posX - myPos.x;
+      const dz = v.posZ - myPos.z;
+      return { v, d2: dx * dx + dz * dz };
+    })
+    .filter(({ v, d2 }) => v.playerId !== myPlayerId && d2 <= maxR2)
+    .sort((a, b) => a.d2 - b.d2)
+    .slice(0, maxVisible)
+    .map(({ v }) => v);
 }
 
 export function validateRacingQuestionDraft(input: {

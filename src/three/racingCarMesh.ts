@@ -140,8 +140,8 @@ function createNameTagSprite(studentName: string, carColor: string): THREE.Sprit
   tex.colorSpace = THREE.SRGBColorSpace;
   const mat = new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(3.8, 0.95, 1);
-  sprite.position.set(0, 2.75, 0);
+  sprite.scale.set(4.1, 1.02, 1);
+  sprite.position.set(0, 3.25, 0);
   return sprite;
 }
 
@@ -769,6 +769,7 @@ export function updateCarRigVisuals(
     sparkIntensity?: number;
     pitchRad?: number;
     rollRad?: number;
+    chassisBounceY?: number;
     wheelOffsetsY?: [number, number, number, number];
     wheelBaseRadius?: number;
     repairProgress?: { tire: boolean; engine: boolean; suspension: boolean };
@@ -791,15 +792,15 @@ export function updateCarRigVisuals(
     w.rotation.x += spinDelta * dir;
   }
 
-  // 3. Independent 4-Wheel Vertical Suspension Travel
+  // 3. Keep 4 Tires Planted Flush on Ground Plane (No Road-Tire Air Gap)
   if (params.wheelOffsetsY) {
     for (let i = 0; i < 4; i += 1) {
       const baseY = (rig.wheelPivots[i].userData.baseY as number | undefined) ?? r;
-      const targetY = baseY + params.wheelOffsetsY[i];
+      const targetY = baseY + Math.min(0, params.wheelOffsetsY[i] * 0.25);
       rig.wheelPivots[i].position.y = THREE.MathUtils.lerp(
         rig.wheelPivots[i].position.y,
         targetY,
-        Math.min(1, dt * 18),
+        Math.min(1, dt * 22),
       );
     }
   }
@@ -846,8 +847,8 @@ export function updateCarRigVisuals(
 
   rig.wheelPivotFL.rotation.z = tireFixed ? 0 : -0.34;
   rig.chassisGroup.position.y = suspFixed
-    ? (params.isDamaged ? 0 : Math.sin(performance.now() * 0.032) * 0.0022)
-    : -0.09;
+    ? (params.isDamaged ? 0 : (params.chassisBounceY ?? 0) + Math.sin(performance.now() * 0.032) * 0.0022)
+    : -0.11;
 
   const targetRoll = suspFixed ? (params.rollRad ?? -params.steeringAngle * 0.065) : -0.045;
   const targetPitch = suspFixed ? (params.pitchRad ?? 0) : -0.02;

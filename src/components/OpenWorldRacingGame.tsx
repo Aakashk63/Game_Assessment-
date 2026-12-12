@@ -332,12 +332,16 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
       };
       myTelemetryRef.current = full;
 
-      // Broadcast live via WebSocket Realtime + cross-tab channel
-      realtimeRef.current?.broadcastTelemetry(full);
-
-      // Persist / relay telemetry via HTTP fallback every ~220ms for cross-browser resilience
+      const playerCount = room.players.length;
       const now = Date.now();
-      if (now - lastHttpTelemetryAtRef.current >= 220) {
+      const rtIntervalMs = playerCount >= 30 ? 110 : playerCount >= 15 ? 75 : 40;
+      if (now - (myTelemetryRef.current.updatedAt || 0) >= rtIntervalMs || t.speedKmh < 2) {
+        realtimeRef.current?.broadcastTelemetry(full);
+      }
+
+      // Persist / relay telemetry via HTTP fallback with adaptive cadence for 50-player rooms
+      const httpIntervalMs = playerCount >= 30 ? 450 : playerCount >= 15 ? 320 : 220;
+      if (now - lastHttpTelemetryAtRef.current >= httpIntervalMs) {
         lastHttpTelemetryAtRef.current = now;
         void racingService
           .sendTelemetry({

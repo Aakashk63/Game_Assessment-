@@ -17,6 +17,7 @@ import {
 import {
   CAR_PAINT_SWATCHES,
   CAR_SPECS,
+  RACING_MAX_PLAYERS,
   canStartRacingMatch,
   type RacingCarType,
   type RacingRoomState,
@@ -505,7 +506,7 @@ export const OpenWorldRacingLobby: React.FC<OpenWorldRacingLobbyProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-black uppercase tracking-wider flex items-center gap-2">
                   <Users size={16} className="text-cyan-400" />
-                  Connected Drivers ({room.players.length} / 16)
+                  Connected Drivers ({room.players.length} / {RACING_MAX_PLAYERS})
                 </h3>
                 <span className="text-xs font-bold text-slate-400">
                   {room.questionCount} Questions · {room.questionSetName}

@@ -19,7 +19,7 @@ const ENDPOINT_POS = { x: 735, z: 552, radius: 24 };
 const NORMAL_DRIVE_SECONDS = 20;
 const REPAIR_DRIVE_SECONDS = 15;
 const MIN_PLAYERS = 2;
-const MAX_PLAYERS = 16;
+const MAX_PLAYERS = 50;
 
 const DEFAULT_SEED_RACING_QUESTIONS = [
   {
@@ -390,8 +390,8 @@ function getSpawnPosition(slotIdx) {
   const safe = Math.max(0, slotIdx);
   const col = safe % 2;
   const row = Math.floor(safe / 2);
-  const xOffsets = [-502.3, -497.9];
-  return { x: xOffsets[col], y: 1.08, z: -432 + row * 8.6, rotY: Math.PI };
+  const xOffsets = [-503.0, -497.0];
+  return { x: xOffsets[col], y: 1.25, z: -432 + row * 11.5, rotY: Math.PI };
 }
 
 function generateRoomCode(existingRooms) {

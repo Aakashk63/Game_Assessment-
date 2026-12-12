@@ -80,6 +80,7 @@ interface OpenWorldRacing3DProps {
 
 interface RemoteRigEntry {
   rig: RacingCarRig;
+  colliderBody: CANNON.Body | null;
   targetPos: THREE.Vector3;
   targetQuat: THREE.Quaternion;
   telemetry: RacingVehicleTelemetry;
@@ -686,12 +687,20 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
       }
       avgWheelBottomY *= 0.25;
 
-      const offRoadRipple = !onRoad && speedKmh > 12 ? Math.sin(elapsedCycle * 28) * 0.018 : 0;
+      const groundY = worldEnv.getGroundHeightAt(chassisBody.position.x, chassisBody.position.z);
+      const anyWheelContact = wheelContactSnapshot.some(Boolean);
+      const targetRootY = anyWheelContact ? groundY : Math.max(groundY, avgWheelBottomY);
+      const offRoadRipple = !onRoad && speedKmh > 12 ? Math.sin(elapsedCycle * 28) * 0.015 : 0;
+      const nextRootY =
+        myRig.root.position.y === 0
+          ? targetRootY
+          : THREE.MathUtils.lerp(myRig.root.position.y, targetRootY, Math.min(1, dt * 28));
       myRig.root.position.set(
         chassisBody.position.x,
-        Math.max(0, avgWheelBottomY) + offRoadRipple,
+        nextRootY + offRoadRipple,
         chassisBody.position.z,
       );
+      const chassisBounceY = THREE.MathUtils.clamp((avgWheelBottomY - groundY) * 0.16, -0.055, 0.045);
       myRig.root.quaternion.set(
         chassisBody.quaternion.x,
         chassisBody.quaternion.y,
@@ -747,6 +756,7 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
         sparkIntensity: sparkTimer,
         pitchRad: smoothPitch,
         rollRad: smoothRoll,
+        chassisBounceY,
         wheelOffsetsY: wheelOffsetsTmp,
         wheelBaseRadius: spec.wheelRadius,
         repairProgress: isBroken ? repairRef.current : undefined,
@@ -797,22 +807,22 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
         const fwd = forwardVec;
         const velAlign = velVec.lengthSq() > 16 ? velVec.clone().normalize() : fwd;
         if (mode === 2) {
-          const camY = spec.id === 'suv' ? 1.66 : spec.id === 'amg_gt3' ? 1.28 : 1.32;
-          const camZ = spec.id === 'amg_gt3' ? -0.46 : -0.28;
-          const driverLocal = new THREE.Vector3(-0.38, camY, camZ);
+          const camY = spec.id === 'suv' ? 1.92 : spec.id === 'amg_gt3' ? 1.52 : 1.56;
+          const camZ = spec.id === 'amg_gt3' ? -0.54 : -0.34;
+          const driverLocal = new THREE.Vector3(-0.44, camY, camZ);
           const eye = driverLocal.applyQuaternion(myRig.root.quaternion).add(myRig.root.position);
-          const lookFwd = new THREE.Vector3(-0.38, spec.id === 'suv' ? 1.56 : 1.18, -22)
+          const lookFwd = new THREE.Vector3(-0.44, spec.id === 'suv' ? 1.80 : 1.40, -24)
             .applyQuaternion(myRig.root.quaternion)
             .add(myRig.root.position);
           camPosSmooth.copy(eye);
           camLookSmooth.copy(lookFwd);
         } else if (mode === 3) {
-          const sideSweep = Math.sin(elapsedCycle * 0.35) * 4.8;
+          const sideSweep = Math.sin(elapsedCycle * 0.35) * 5.2;
           const rawEye = myRig.root.position
             .clone()
-            .sub(velAlign.clone().multiplyScalar(9.0))
+            .sub(velAlign.clone().multiplyScalar(10.2))
             .add(rightVec.clone().multiplyScalar(sideSweep))
-            .add(new THREE.Vector3(0, 2.6, 0));
+            .add(new THREE.Vector3(0, 2.95, 0));
           const safeEye = resolveCameraCollision(
             myRig.root.position,
             rawEye,
@@ -820,12 +830,12 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
           );
           camPosSmooth.lerp(safeEye, Math.min(1, dt * 6));
           camLookSmooth.lerp(
-            myRig.root.position.clone().add(fwd.clone().multiplyScalar(4.8)).add(new THREE.Vector3(0, 1.15, 0)),
+            myRig.root.position.clone().add(fwd.clone().multiplyScalar(5.2)).add(new THREE.Vector3(0, 1.35, 0)),
             Math.min(1, dt * 8),
           );
         } else {
-          const dist = mode === 1 ? 6.2 : 9.2;
-          const height = mode === 1 ? 2.35 : 3.35;
+          const dist = mode === 1 ? 7.0 : 10.4;
+          const height = mode === 1 ? 2.65 : 3.75;
           const followDir = fwd.clone().lerp(velAlign, 0.38).normalize();
           const driftLag = isDrifting ? rightVec.clone().multiplyScalar(THREE.MathUtils.clamp(-lateralSpeedMs * 0.14, -1.2, 1.2)) : new THREE.Vector3();
           const rawEye = myRig.root.position
@@ -857,16 +867,18 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
       }
       camera.lookAt(camLookSmooth);
 
-      // Synchronized Remote Multiplayer Vehicles with Velocity Dead-Reckoning & Physical State
+      // Synchronized Remote Multiplayer Vehicles (Nearest 18 in 3D for 50-player performance + Wall/Road Clamp + Physical Car-to-Car Colliders)
       const interested = filterInterestedVehicles(
         { x: myRig.root.position.x, z: myRig.root.position.z },
         remoteListRef.current,
         myPlayerId,
-        460,
+        380,
+        18,
       );
       const seenRemote = new Set<string>();
       for (const rv of interested) {
         seenRemote.add(rv.playerId);
+        const remoteSpec = CAR_SPECS[rv.carType] ?? CAR_SPECS.sports;
         let entry = remoteRigs.get(rv.playerId);
         if (!entry) {
           const rig = buildRacingCarRig(
@@ -877,11 +889,13 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
             presetCfg.clearcoat,
             presetCfg.shadows && !isSoftwareWebGL,
           );
-          rig.root.position.set(rv.posX, rv.posY, rv.posZ);
+          const initGroundY = worldEnv.getGroundHeightAt(rv.posX, rv.posZ);
+          rig.root.position.set(rv.posX, initGroundY, rv.posZ);
           scene.add(rig.root);
           entry = {
             rig,
-            targetPos: new THREE.Vector3(rv.posX, rv.posY, rv.posZ),
+            colliderBody: null,
+            targetPos: new THREE.Vector3(rv.posX, initGroundY, rv.posZ),
             targetQuat: new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rv.rotY, 0, 'YXZ')),
             telemetry: rv,
             lastRotY: rv.rotY,
@@ -894,18 +908,64 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
         entry.yawRate = rv.yawRate ?? THREE.MathUtils.lerp(entry.yawRate, dyaw / Math.max(0.016, dt), Math.min(1, dt * 8));
         entry.telemetry = rv;
 
-        // Dead-reckoning prediction using authoritative synchronized velocity vector (up to 160ms lead)
-        const lagSec = Math.min(0.16, Math.max(0, (Date.now() - rv.updatedAt) / 1000));
-        entry.targetPos.set(
-          rv.posX + (rv.velX ?? 0) * lagSec,
-          rv.posY,
-          rv.posZ + (rv.velZ ?? 0) * lagSec,
-        );
+        // Dead-reckoning prediction (capped at 100ms) + AABB wall push-out + exact London road height lock
+        const lagSec = Math.min(0.10, Math.max(0, (Date.now() - rv.updatedAt) / 1000));
+        let predX = rv.posX + (rv.velX ?? 0) * lagSec;
+        let predZ = rv.posZ + (rv.velZ ?? 0) * lagSec;
+        const pad = remoteSpec.chassisSize[0] * 0.42;
+        for (const c of worldEnv.colliders) {
+          if (c.isRiver) continue;
+          if (predX > c.minX - pad && predX < c.maxX + pad && predZ > c.minZ - pad && predZ < c.maxZ + pad) {
+            const dLeft = Math.abs(predX - (c.minX - pad));
+            const dRight = Math.abs(c.maxX + pad - predX);
+            const dTop = Math.abs(predZ - (c.minZ - pad));
+            const dBot = Math.abs(c.maxZ + pad - predZ);
+            const m = Math.min(dLeft, dRight, dTop, dBot);
+            if (m === dLeft) predX = c.minX - pad;
+            else if (m === dRight) predX = c.maxX + pad;
+            else if (m === dTop) predZ = c.minZ - pad;
+            else predZ = c.maxZ + pad;
+          }
+        }
+        const predGroundY = worldEnv.getGroundHeightAt(predX, predZ);
+        const targetY = rv.posY > predGroundY + 0.55 ? rv.posY : predGroundY;
+        entry.targetPos.set(predX, targetY, predZ);
         entry.targetQuat.setFromEuler(new THREE.Euler(0, rv.rotY, 0, 'YXZ'));
 
         entry.rig.root.position.lerp(entry.targetPos, Math.min(1, dt * 13));
         entry.rig.root.quaternion.slerp(entry.targetQuat, Math.min(1, dt * 13));
-        const remoteSpec = CAR_SPECS[rv.carType] ?? CAR_SPECS.sports;
+
+        // Maintain physical Cannon kinematic body when opponent is within 95m so cars collide instead of overlapping
+        const distSqToMe =
+          (entry.rig.root.position.x - chassisBody.position.x) ** 2 +
+          (entry.rig.root.position.z - chassisBody.position.z) ** 2;
+        if (distSqToMe < 95 * 95) {
+          if (!entry.colliderBody) {
+            const [rw, rh, rl] = remoteSpec.chassisSize;
+            const rb = new CANNON.Body({
+              type: CANNON.Body.KINEMATIC,
+              material: wallPhysMat,
+              shape: new CANNON.Box(new CANNON.Vec3(rw * 0.44, rh * 0.46, rl * 0.47)),
+            });
+            physicsWorld.addBody(rb);
+            entry.colliderBody = rb;
+          }
+          entry.colliderBody.position.set(
+            entry.rig.root.position.x,
+            entry.rig.root.position.y + remoteSpec.chassisSize[1] * 0.52 + remoteSpec.wheelRadius * 0.35,
+            entry.rig.root.position.z,
+          );
+          entry.colliderBody.quaternion.set(
+            entry.rig.root.quaternion.x,
+            entry.rig.root.quaternion.y,
+            entry.rig.root.quaternion.z,
+            entry.rig.root.quaternion.w,
+          );
+        } else if (entry.colliderBody && distSqToMe > 105 * 105) {
+          physicsWorld.removeBody(entry.colliderBody);
+          entry.colliderBody = null;
+        }
+
         updateCarRigVisuals(entry.rig, dt, {
           speedKmh: rv.speedKmh,
           steeringAngle: rv.steeringAngle,
@@ -923,6 +983,10 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
 
       for (const [pid, entry] of remoteRigs.entries()) {
         if (!seenRemote.has(pid)) {
+          if (entry.colliderBody) {
+            physicsWorld.removeBody(entry.colliderBody);
+            entry.colliderBody = null;
+          }
           scene.remove(entry.rig.root);
           entry.rig.dispose();
           remoteRigs.delete(pid);
