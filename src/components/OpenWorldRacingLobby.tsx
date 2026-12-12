@@ -355,7 +355,7 @@ export const OpenWorldRacingLobby: React.FC<OpenWorldRacingLobbyProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {CAR_ORDER.map((carId) => {
               const spec = CAR_SPECS[carId];
               const isSelected = selectedCar === carId;
@@ -380,16 +380,16 @@ export const OpenWorldRacingLobby: React.FC<OpenWorldRacingLobbyProps> = ({
                   </div>
                   <p className="text-[11px] text-slate-400 leading-snug min-h-[30px]">{spec.tagline}</p>
                   <div className="space-y-1 text-[10px] font-bold text-slate-300">
-                    <div className="flex justify-between">
+                    <div className="flex justify-between gap-2">
                       <span>Top Speed</span>
-                      <span>{spec.maxSpeedKmh} km/h</span>
+                      <span className="whitespace-nowrap">{spec.maxSpeedKmh} km/h</span>
                     </div>
                     <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
                       <div className="h-full bg-cyan-400" style={{ width: `${spec.speedStat}%` }} />
                     </div>
-                    <div className="flex justify-between">
+                    <div className="flex justify-between gap-2">
                       <span>Accel · Handling</span>
-                      <span>{spec.accelStat} / {spec.handlingStat}</span>
+                      <span className="whitespace-nowrap">{spec.accelStat} / {spec.handlingStat}</span>
                     </div>
                     <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
                       <div className="h-full bg-emerald-400" style={{ width: `${spec.handlingStat}%` }} />

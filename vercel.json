@@ -36,7 +36,7 @@
       "destination": "/api/index"
     },
     {
-      "source": "/((?!api/|assets/|models/).*)",
+      "source": "/((?!api/|assets/|models/|draco/).*)",
       "destination": "/index.html"
     }
   ]
