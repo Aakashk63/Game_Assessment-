@@ -1,6 +1,6 @@
 import { SYSTEM_DESIGN_CATEGORIES, normalizeSystemDesignCategory, normalizeDifficulty } from './wordPuzzleEngine.ts';
 
-export type RacingCarType = 'sports' | 'supercar' | 'muscle' | 'suv' | 'sedan';
+export type RacingCarType = 'sports' | 'supercar' | 'muscle' | 'suv' | 'sedan' | 'polycraft' | 'amg_gt3';
 export type RacingOptionLetter = 'A' | 'B' | 'C' | 'D';
 export type RacingPhase =
   | 'driving'
@@ -11,8 +11,15 @@ export type RacingPhase =
   | 'endpoint_approach'
   | 'completed';
 
-export type RacingWeatherMode = 'clear' | 'rain' | 'dynamic';
+export type RacingWeatherMode = 'day' | 'sunset' | 'night' | 'rain' | 'dynamic' | 'clear';
 export type RacingGraphicsPreset = 'low' | 'medium' | 'high' | 'ultra';
+
+export function normalizeWeatherMode(mode?: string | null): RacingWeatherMode {
+  const m = String(mode || 'dynamic').toLowerCase();
+  if (m === 'clear' || m === 'day') return 'day';
+  if (m === 'sunset' || m === 'night' || m === 'rain' || m === 'dynamic') return m;
+  return 'dynamic';
+}
 
 export interface GraphicsPresetConfig {
   id: RacingGraphicsPreset;
@@ -42,7 +49,7 @@ export const GRAPHICS_PRESETS: Record<RacingGraphicsPreset, GraphicsPresetConfig
     rainParticles: 450,
     tireEffects: false,
     parkedCars: false,
-    maxDrawDist: 380,
+    maxDrawDist: 520,
   },
   medium: {
     id: 'medium',
@@ -56,7 +63,7 @@ export const GRAPHICS_PRESETS: Record<RacingGraphicsPreset, GraphicsPresetConfig
     rainParticles: 950,
     tireEffects: true,
     parkedCars: true,
-    maxDrawDist: 680,
+    maxDrawDist: 820,
   },
   high: {
     id: 'high',
@@ -70,7 +77,7 @@ export const GRAPHICS_PRESETS: Record<RacingGraphicsPreset, GraphicsPresetConfig
     rainParticles: 1600,
     tireEffects: true,
     parkedCars: true,
-    maxDrawDist: 880,
+    maxDrawDist: 1200,
   },
   ultra: {
     id: 'ultra',
@@ -84,7 +91,7 @@ export const GRAPHICS_PRESETS: Record<RacingGraphicsPreset, GraphicsPresetConfig
     rainParticles: 2400,
     tireEffects: true,
     parkedCars: true,
-    maxDrawDist: 1050,
+    maxDrawDist: 1500,
   },
 };
 
@@ -93,9 +100,10 @@ export const RACING_DRIVE_REPAIR_SECONDS = 15;
 export const RACING_MIN_PLAYERS = 2;
 export const RACING_MAX_PLAYERS = 16;
 
-export const WORLD_HALF_EXTENT = 460;
-export const ENDPOINT_POSITION = { x: 240, y: 0, z: -280 } as const;
-export const ENDPOINT_TRIGGER_RADIUS = 18;
+export const WORLD_HALF_EXTENT = 950;
+// Giant London Roundabout Plaza after crossing Tower Bridge
+export const ENDPOINT_POSITION = { x: 735, y: 0.2, z: 552 } as const;
+export const ENDPOINT_TRIGGER_RADIUS = 24;
 
 export interface CarSpec {
   id: RacingCarType;
@@ -121,6 +129,8 @@ export interface CarSpec {
   defaultColor: string;
 }
 
+export const CAR_WORLD_SCALE = 1.28;
+
 export const CAR_SPECS: Record<RacingCarType, CarSpec> = {
   sports: {
     id: 'sports',
@@ -136,13 +146,13 @@ export const CAR_SPECS: Record<RacingCarType, CarSpec> = {
     brakingStat: 88,
     suspensionStiffness: 38,
     suspensionDamping: 4.5,
-    suspensionRestLength: 0.34,
+    suspensionRestLength: 0.43,
     rollInfluence: 0.08,
     frictionSlip: 2.35,
     maxSteerRad: 0.54,
-    chassisSize: [1.92, 0.56, 4.35],
-    wheelRadius: 0.36,
-    wheelWidth: 0.28,
+    chassisSize: [2.46, 0.72, 5.57],
+    wheelRadius: 0.46,
+    wheelWidth: 0.36,
     defaultColor: '#f8fafc',
   },
   supercar: {
@@ -159,13 +169,13 @@ export const CAR_SPECS: Record<RacingCarType, CarSpec> = {
     brakingStat: 94,
     suspensionStiffness: 46,
     suspensionDamping: 5.2,
-    suspensionRestLength: 0.28,
+    suspensionRestLength: 0.36,
     rollInfluence: 0.05,
     frictionSlip: 2.55,
     maxSteerRad: 0.52,
-    chassisSize: [2.04, 0.48, 4.48],
-    wheelRadius: 0.35,
-    wheelWidth: 0.32,
+    chassisSize: [2.61, 0.62, 5.73],
+    wheelRadius: 0.45,
+    wheelWidth: 0.41,
     defaultColor: '#f97316',
   },
   muscle: {
@@ -182,13 +192,13 @@ export const CAR_SPECS: Record<RacingCarType, CarSpec> = {
     brakingStat: 76,
     suspensionStiffness: 30,
     suspensionDamping: 3.6,
-    suspensionRestLength: 0.38,
+    suspensionRestLength: 0.48,
     rollInfluence: 0.14,
     frictionSlip: 1.95,
     maxSteerRad: 0.5,
-    chassisSize: [2.0, 0.62, 4.6],
-    wheelRadius: 0.38,
-    wheelWidth: 0.3,
+    chassisSize: [2.56, 0.79, 5.89],
+    wheelRadius: 0.49,
+    wheelWidth: 0.38,
     defaultColor: '#94a3b8',
   },
   suv: {
@@ -205,13 +215,13 @@ export const CAR_SPECS: Record<RacingCarType, CarSpec> = {
     brakingStat: 82,
     suspensionStiffness: 26,
     suspensionDamping: 4.0,
-    suspensionRestLength: 0.48,
+    suspensionRestLength: 0.61,
     rollInfluence: 0.15,
     frictionSlip: 2.2,
     maxSteerRad: 0.56,
-    chassisSize: [2.12, 0.84, 4.72],
-    wheelRadius: 0.44,
-    wheelWidth: 0.32,
+    chassisSize: [2.71, 1.07, 6.04],
+    wheelRadius: 0.56,
+    wheelWidth: 0.41,
     defaultColor: '#10b981',
   },
   sedan: {
@@ -228,19 +238,66 @@ export const CAR_SPECS: Record<RacingCarType, CarSpec> = {
     brakingStat: 92,
     suspensionStiffness: 34,
     suspensionDamping: 4.2,
-    suspensionRestLength: 0.36,
+    suspensionRestLength: 0.46,
     rollInfluence: 0.09,
     frictionSlip: 2.28,
     maxSteerRad: 0.56,
-    chassisSize: [1.88, 0.62, 4.45],
-    wheelRadius: 0.35,
-    wheelWidth: 0.25,
+    chassisSize: [2.41, 0.79, 5.7],
+    wheelRadius: 0.45,
+    wheelWidth: 0.32,
     defaultColor: '#dc2626',
+  },
+  polycraft: {
+    id: 'polycraft',
+    name: 'PolyCraft GT',
+    tagline: 'Twin-vent carbon hyper-coupe with forged multi-spoke grip',
+    maxSpeedKmh: 248,
+    engineForce: 6650,
+    brakeForce: 108,
+    massKg: 1220,
+    handlingStat: 93,
+    accelStat: 92,
+    speedStat: 94,
+    brakingStat: 92,
+    suspensionStiffness: 42,
+    suspensionDamping: 4.8,
+    suspensionRestLength: 0.38,
+    rollInfluence: 0.06,
+    frictionSlip: 2.48,
+    maxSteerRad: 0.53,
+    chassisSize: [2.56, 0.72, 5.84],
+    wheelRadius: 0.47,
+    wheelWidth: 0.38,
+    defaultColor: '#84cc16',
+  },
+  amg_gt3: {
+    id: 'amg_gt3',
+    name: 'AMG GT3 Evo',
+    tagline: 'Red Bull Racing #3 GT3 endurance beast with peak downforce',
+    maxSpeedKmh: 262,
+    engineForce: 7150,
+    brakeForce: 118,
+    massKg: 1265,
+    handlingStat: 98,
+    accelStat: 95,
+    speedStat: 99,
+    brakingStat: 97,
+    suspensionStiffness: 48,
+    suspensionDamping: 5.4,
+    suspensionRestLength: 0.36,
+    rollInfluence: 0.04,
+    frictionSlip: 2.68,
+    maxSteerRad: 0.52,
+    chassisSize: [2.62, 0.68, 5.99],
+    wheelRadius: 0.45,
+    wheelWidth: 0.4,
+    defaultColor: '#1e3a8a',
   },
 };
 
 export const CAR_PAINT_SWATCHES = [
   '#f8fafc',
+  '#84cc16',
   '#dc2626',
   '#f97316',
   '#2563eb',
@@ -289,10 +346,18 @@ export interface RacingVehicleTelemetry {
   posY: number;
   posZ: number;
   rotY: number;
+  velX?: number;
+  velZ?: number;
+  yawRate?: number;
   speedKmh: number;
   gear: number;
+  rpmRatio?: number;
   steeringAngle: number;
   isBraking: boolean;
+  isDrifting?: boolean;
+  collisionDamage?: number;
+  frontDamage?: number;
+  rearDamage?: number;
   isDamaged: boolean;
   repairProgress: number;
   updatedAt: number;
@@ -352,7 +417,7 @@ export interface RacingRoomState {
 }
 
 /**
- * Deterministic spawn slot along the main 4-lane South Boulevard facing North (-Z).
+ * Deterministic spawn slot along London West Avenue (Hyde Park Gate) facing South (+Z) toward Tower Bridge.
  */
 export function getRacingSpawnTransform(slotIndex: number): {
   x: number;
@@ -361,14 +426,14 @@ export function getRacingSpawnTransform(slotIndex: number): {
   rotY: number;
 } {
   const safe = Math.max(0, slotIndex);
-  const col = safe % 4;
-  const row = Math.floor(safe / 4);
-  const xOffsets = [-9, -3, 3, 9];
+  const col = safe % 2;
+  const row = Math.floor(safe / 2);
+  const xOffsets = [-502.3, -497.9];
   return {
     x: xOffsets[col],
-    y: 0.95,
-    z: 240 + row * 12,
-    rotY: 0,
+    y: 1.08,
+    z: -432 + row * 8.6,
+    rotY: Math.PI,
   };
 }
 
@@ -454,13 +519,235 @@ export function computeGearFromSpeed(speedKmh: number, reverse = false): string 
   if (reverse) return 'R';
   const abs = Math.abs(speedKmh);
   if (abs < 2) return 'N';
-  if (abs < 35) return '1';
-  if (abs < 75) return '2';
-  if (abs < 120) return '3';
-  if (abs < 165) return '4';
-  if (abs < 210) return '5';
+  if (abs < 38) return '1';
+  if (abs < 78) return '2';
+  if (abs < 124) return '3';
+  if (abs < 168) return '4';
+  if (abs < 214) return '5';
   return '6';
 }
+
+export function computeMultiGearRpm(
+  speedKmh: number,
+  maxSpeedKmh: number,
+  throttle: boolean,
+  reverse = false,
+): { gear: string; rpmRatio: number } {
+  const gear = computeGearFromSpeed(speedKmh, reverse);
+  const abs = Math.abs(speedKmh);
+  if (gear === 'N') {
+    return { gear, rpmRatio: throttle ? 0.42 : 0.16 };
+  }
+  if (gear === 'R') {
+    const r = Math.min(1, 0.22 + (abs / Math.max(40, maxSpeedKmh * 0.42)) * 0.72);
+    return { gear, rpmRatio: r };
+  }
+  const bands: Record<string, [number, number]> = {
+    '1': [0, 38],
+    '2': [30, 78],
+    '3': [68, 124],
+    '4': [112, 168],
+    '5': [156, 214],
+    '6': [200, Math.max(245, maxSpeedKmh + 8)],
+  };
+  const [low, high] = bands[gear] ?? [0, maxSpeedKmh];
+  const raw = (abs - low) / Math.max(10, high - low);
+  const clamped = Math.max(0.24, Math.min(0.98, raw));
+  return { gear, rpmRatio: throttle ? Math.min(1, clamped + 0.08) : clamped * 0.85 };
+}
+
+export function computeSlipAngleRad(forwardSpeedMs: number, lateralSpeedMs: number): number {
+  const fwdMag = Math.max(1.8, Math.abs(forwardSpeedMs));
+  return Math.atan2(lateralSpeedMs, fwdMag);
+}
+
+export interface DriftPhysicsResult {
+  nextDriftFactor: number;
+  rearGripMultiplier: number;
+  frontGripMultiplier: number;
+  rearBrakeScale: number;
+  counterSteerAssistTorque: number;
+  slipAngleRad: number;
+  isDrifting: boolean;
+}
+
+export function computeDriftPhysicsStep(params: {
+  dt: number;
+  speedKmh: number;
+  forwardSpeedMs: number;
+  lateralSpeedMs: number;
+  steerAngleRad: number;
+  wantThrottle: boolean;
+  wantHandbrake: boolean;
+  prevDriftFactor: number;
+  yawRate?: number;
+}): DriftPhysicsResult {
+  const {
+    dt,
+    speedKmh,
+    forwardSpeedMs,
+    lateralSpeedMs,
+    steerAngleRad,
+    wantThrottle,
+    wantHandbrake,
+    prevDriftFactor,
+    yawRate = 0,
+  } = params;
+
+  const slipAngleRad = computeSlipAngleRad(forwardSpeedMs, lateralSpeedMs);
+  const absSlip = Math.abs(slipAngleRad);
+
+  let targetDrift = 0;
+  if (speedKmh > 14 && wantHandbrake) {
+    targetDrift = 1.0;
+  } else if (speedKmh > 28 && absSlip > 0.20) {
+    targetDrift = Math.min(1.0, (absSlip - 0.12) * 1.9);
+  }
+
+  // Ramp loss rapidly on handbrake / slide, recover rear traction smoothly on exit
+  const rate = targetDrift > prevDriftFactor ? 6.5 : wantThrottle ? 1.85 : 2.9;
+  const nextDriftFactor = Math.max(
+    0,
+    Math.min(1, prevDriftFactor + (targetDrift - prevDriftFactor) * Math.min(1, dt * rate)),
+  );
+
+  // Rear grip drops enough for Cannon RaycastVehicle to break lateral traction cleanly into real powerslides
+  const rearGripMultiplier = Math.max(0.24, 1 - nextDriftFactor * 0.76);
+  const frontGripMultiplier = nextDriftFactor > 0.2 ? 1.15 : 1.0;
+
+  // Handbrake locks rear wheels strongly off-throttle, releases rear lock under throttle to hold slide
+  const rearBrakeScale =
+    wantHandbrake && speedKmh > 12 ? (wantThrottle ? 0.08 : 1.25) : 0;
+
+  // Counter-steer stabilization: opposite steer sign (-latSign) catches slide; rate damping prevents 180 spinouts
+  const latSign = Math.sign(lateralSpeedMs);
+  const steerSign = Math.sign(steerAngleRad);
+  const isCounterSteering = latSign !== 0 && steerSign !== 0 && steerSign === -latSign;
+  let counterSteerAssistTorque = 0;
+  if (nextDriftFactor > 0.15) {
+    if (absSlip > 0.14) {
+      counterSteerAssistTorque =
+        (-latSign * Math.max(0, absSlip - 0.18) * 14000 +
+          (isCounterSteering ? -latSign * 3800 : 0) -
+          yawRate * 4200) *
+        nextDriftFactor;
+    } else if (Math.abs(steerAngleRad) > 0.12 && speedKmh > 24) {
+      counterSteerAssistTorque = steerSign * 1400 * nextDriftFactor;
+    }
+  }
+
+  const isDrifting =
+    speedKmh > 16 &&
+    (absSlip > 0.16 || (nextDriftFactor > 0.35 && (Math.abs(lateralSpeedMs) > 1.5 || Math.abs(steerAngleRad) > 0.14)));
+
+  return {
+    nextDriftFactor,
+    rearGripMultiplier,
+    frontGripMultiplier,
+    rearBrakeScale,
+    counterSteerAssistTorque,
+    slipAngleRad,
+    isDrifting,
+  };
+}
+
+export interface CollisionImpactOutcome {
+  damageAdded: number;
+  frontHit: number;
+  rearHit: number;
+  heavyImpact: boolean;
+  shakeIntensity: number;
+}
+
+export function classifyCollisionImpact(
+  impactDeltaMs: number,
+  relForwardDot: number,
+): CollisionImpactOutcome {
+  if (impactDeltaMs < 2.8) {
+    return { damageAdded: 0, frontHit: 0, rearHit: 0, heavyImpact: false, shakeIntensity: 0 };
+  }
+  const scaled = Math.min(48, Math.round((impactDeltaMs - 2.4) * 2.35));
+  const frontBias = relForwardDot >= -0.15 ? 1 : 0.2;
+  const rearBias = relForwardDot <= 0.15 ? 1 : 0.2;
+  const norm = Math.min(1, scaled / 35);
+  return {
+    damageAdded: scaled,
+    frontHit: Number((norm * frontBias).toFixed(2)),
+    rearHit: Number((norm * rearBias).toFixed(2)),
+    heavyImpact: impactDeltaMs >= 13.5,
+    shakeIntensity: Math.min(1, (impactDeltaMs - 2.4) / 18),
+  };
+}
+
+export type TokyoDynamicPropKind = 'traffic_cone' | 'water_barrier' | 'trash_bin' | 'street_sign';
+
+export interface TokyoDynamicPropSpawn {
+  id: number;
+  kind: TokyoDynamicPropKind;
+  x: number;
+  z: number;
+  rotY: number;
+  massKg: number;
+  halfExtents: [number, number, number];
+}
+
+export function getLondonDynamicPropSpawns(): TokyoDynamicPropSpawn[] {
+  const props: TokyoDynamicPropSpawn[] = [];
+  let id = 1;
+  const add = (
+    kind: TokyoDynamicPropKind,
+    x: number,
+    z: number,
+    rotY = 0,
+  ) => {
+    const massKg =
+      kind === 'traffic_cone' ? 7 : kind === 'street_sign' ? 14 : kind === 'trash_bin' ? 24 : 52;
+    const halfExtents: [number, number, number] =
+      kind === 'traffic_cone'
+        ? [0.24, 0.42, 0.24]
+        : kind === 'street_sign'
+          ? [0.35, 0.58, 0.22]
+          : kind === 'trash_bin'
+            ? [0.34, 0.55, 0.34]
+            : [1.15, 0.48, 0.36];
+    props.push({ id: id++, kind, x, z, rotY, massKg, halfExtents });
+  };
+
+  // London West Avenue chicane cones ahead of starting grid (drivers see & interact immediately facing South +Z)
+  for (let i = 0; i < 6; i += 1) {
+    add('traffic_cone', -496.4, -396 + i * 4.2, 0);
+  }
+  for (let i = 0; i < 5; i += 1) {
+    add('traffic_cone', -503.6, -384 + i * 4.2, 0);
+  }
+  // Left carriageway West Ave cones & barriers
+  for (let i = 0; i < 4; i += 1) {
+    add('traffic_cone', -518.5, -395 + i * 4.5, 0);
+  }
+  add('water_barrier', -495.8, -352, 0);
+  add('water_barrier', -518.8, -352, 0);
+  add('water_barrier', 195, 392.5, Math.PI / 2);
+  add('water_barrier', 415, 392.5, Math.PI / 2);
+
+  // Curbside bins & directional street signs at key London hubs (West Ave, Tower Bridge approaches, Roundabout)
+  for (const [ix, iz] of [
+    [-500, -340],
+    [-500, -180],
+    [160, 392.5],
+    [735, 558],
+  ]) {
+    add('trash_bin', ix - 6.5, iz + 6.5, 0);
+    add('trash_bin', ix + 6.5, iz - 6.5, Math.PI);
+    add('street_sign', ix - 6.2, iz - 8.2, 0.15);
+    add('street_sign', ix + 6.2, iz + 8.2, -0.15);
+  }
+  add('traffic_cone', 260, 389.0, 0);
+  add('traffic_cone', 295, 396.0, 0);
+
+  return props;
+}
+
+export const getTokyoDynamicPropSpawns = getLondonDynamicPropSpawns;
 
 export function filterInterestedVehicles(
   myPos: { x: number; z: number },
@@ -545,17 +832,31 @@ export function validateRacingQuestionDraft(input: {
   };
 }
 
-// Road axis coordinates shared by 3D road builder, vehicle off-road grip, and minimap rendering
+// Road axis coordinates shared by minimap fallback and helper compatibility
 export const CITY_ROAD_COORDS = [-360, -240, -120, 0, 120, 240, 360] as const;
 export const CITY_ROAD_WIDTH = 22;
 export const CITY_HIGHWAY_RING = 360;
 
-export function isOnAsphaltRoad(x: number, z: number): boolean {
-  const half = CITY_ROAD_WIDTH * 0.55;
-  for (const coord of CITY_ROAD_COORDS) {
-    if (Math.abs(x - coord) <= half || Math.abs(z - coord) <= half) {
-      return true;
-    }
+let runtimeLondonRoadSet: Set<string> | null = null;
+export function registerLondonRoadPoints(points: Array<[number, number]>): void {
+  const s = new Set<string>();
+  for (const [rx, rz] of points) {
+    s.add(`${Math.round(rx / 15) * 15},${Math.round(rz / 15) * 15}`);
   }
+  runtimeLondonRoadSet = s;
+}
+
+export function isOnAsphaltRoad(x: number, z: number): boolean {
+  if (runtimeLondonRoadSet) {
+    const gx = Math.round(x / 15) * 15;
+    const gz = Math.round(z / 15) * 15;
+    if (runtimeLondonRoadSet.has(`${gx},${gz}`)) return true;
+  }
+  // Primary London Boulevards (West Ave Hyde Park Gate, Tower Bridge Crossing, Giant Roundabout)
+  if (x >= -526 && x <= -490 && z >= -850 && z <= 140) return true;
+  if (x >= -120 && x <= 560 && z >= 378 && z <= 406) return true;
+  const dr = Math.hypot(x - 735, z - 640);
+  if (dr >= 68 && dr <= 122) return true;
+  if (Math.abs(x - 535) <= 22 && z >= -200 && z <= 580) return true;
   return false;
 }

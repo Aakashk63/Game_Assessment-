@@ -265,6 +265,48 @@ class RacingAudioService {
     osc.stop(now + 0.56);
   }
 
+  public playCollisionImpact(severity = 0.5) {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const clamped = Math.max(0.15, Math.min(1, severity));
+
+    // Low metallic thud
+    const osc = ctx.createOscillator();
+    const oscGain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(115 * clamped + 55, now);
+    osc.frequency.exponentialRampToValueAtTime(34, now + 0.19);
+    oscGain.gain.setValueAtTime(0.14 * clamped, now);
+    oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+    osc.connect(oscGain);
+    oscGain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.22);
+
+    // Metallic crunch / glass burst for harder crashes
+    if (clamped > 0.35) {
+      const len = Math.floor(ctx.sampleRate * 0.16);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i += 1) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1800;
+      bp.Q.value = 1.6;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.08 * clamped, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(ctx.destination);
+      src.start(now);
+    }
+  }
+
   public playVictory() {
     if (this.muted) return;
     const ctx = this.ensureContext();

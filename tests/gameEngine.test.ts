@@ -75,12 +75,17 @@ import {
   RACING_DRIVE_NORMAL_SECONDS,
   RACING_DRIVE_REPAIR_SECONDS,
   canStartRacingMatch,
+  classifyCollisionImpact,
+  computeDriftPhysicsStep,
   computeGearFromSpeed,
+  computeMultiGearRpm,
   computeNextPhaseAfterAnswer,
   computeRacingLeaderboard,
   filterInterestedVehicles,
+  getTokyoDynamicPropSpawns,
   isOnAsphaltRoad,
   isPlayerWithinEndpoint,
+  normalizeWeatherMode,
   validateRacingQuestionDraft,
 } from '../src/engine/racingEngine.ts';
 import { parseUploadedRacingFile, validateAndTransformRacingRows } from '../server/racingFileParser.mjs';
@@ -1322,7 +1327,7 @@ test('wordPuzzleFileParser validates CSV & Excel (.xlsx), rejects invalid rows, 
 
 test('racingEngine enforces mandatory multiplayer, 5 car specs, 20s/15s breakdown-repair transitions, and endpoint completion', () => {
   // 5 distinct car specs
-  assert.equal(Object.keys(CAR_SPECS).length, 5);
+  assert.equal(Object.keys(CAR_SPECS).length, 7);
   assert.ok(CAR_SPECS.supercar.maxSpeedKmh > CAR_SPECS.suv.maxSpeedKmh);
   assert.ok(CAR_SPECS.muscle.massKg > CAR_SPECS.supercar.massKg);
   assert.equal(computeGearFromSpeed(0), 'N');
@@ -1669,10 +1674,79 @@ test('racingEngine graphics presets and asphalt road surface detection behave de
   assert.ok(GRAPHICS_PRESETS.ultra.maxDrawDist > GRAPHICS_PRESETS.high.maxDrawDist);
   assert.ok(GRAPHICS_PRESETS.high.maxDrawDist > GRAPHICS_PRESETS.low.maxDrawDist);
 
-  // Main N-S / E-W boulevards (coords: -360, -240, -120, 0, 120, 240, 360) are asphalt
-  assert.equal(isOnAsphaltRoad(0, 240), true);
-  assert.equal(isOnAsphaltRoad(-3.4, 240), true);
-  assert.equal(isOnAsphaltRoad(120, -45), true);
-  // Center of an interior block (-60, 60) is off asphalt
-  assert.equal(isOnAsphaltRoad(-60, 60), false);
+  // Primary London boulevards (West Ave Hyde Park Gate, Tower Bridge Crossing, Roundabout) are asphalt
+  assert.equal(isOnAsphaltRoad(-502.5, -430), true);
+  assert.equal(isOnAsphaltRoad(280, 392.5), true);
+  assert.equal(isOnAsphaltRoad(735, 552), true);
+  // Interior off-road/water coordinates return false
+  assert.equal(isOnAsphaltRoad(0, 0), false);
+});
+
+test('racingEngine drift physics, multi-gear RPM, collision severity & Tokyo dynamic props work accurately', () => {
+  // Multi-gear RPM shifts cleanly across speeds
+  const lowGear = computeMultiGearRpm(24, 220, true, false);
+  const highGear = computeMultiGearRpm(185, 220, true, false);
+  assert.equal(lowGear.gear, '1');
+  assert.equal(highGear.gear, '5');
+  assert.ok(highGear.rpmRatio > 0.2 && highGear.rpmRatio <= 1.0);
+
+  // Pressing handbrake while stationary must NOT trigger fake drift
+  const parkedDrift = computeDriftPhysicsStep({
+    dt: 0.05,
+    speedKmh: 0,
+    forwardSpeedMs: 0,
+    lateralSpeedMs: 0,
+    steerAngleRad: 0.4,
+    wantThrottle: false,
+    wantHandbrake: true,
+    prevDriftFactor: 0,
+  });
+  assert.equal(parkedDrift.isDrifting, false);
+
+  // Real slip angle + throttle handbrake initiates rear traction drop & counter-steer assist torque
+  const activeDrift = computeDriftPhysicsStep({
+    dt: 0.1,
+    speedKmh: 68,
+    forwardSpeedMs: 17.5,
+    lateralSpeedMs: 5.2,
+    steerAngleRad: 0.35,
+    wantThrottle: true,
+    wantHandbrake: true,
+    prevDriftFactor: 0.5,
+  });
+  assert.equal(activeDrift.isDrifting, true);
+  assert.ok(activeDrift.rearGripMultiplier < 0.75);
+  assert.ok(activeDrift.counterSteerAssistTorque < 0);
+  assert.equal(activeDrift.rearBrakeScale, 0.08);
+
+  // Opposite-steer counter-steering adds stronger slide catch than continuing to steer into the turn
+  const counterSteerCatch = computeDriftPhysicsStep({
+    dt: 0.05,
+    speedKmh: 62,
+    forwardSpeedMs: 16,
+    lateralSpeedMs: 5.5,
+    steerAngleRad: -0.35,
+    wantThrottle: true,
+    wantHandbrake: false,
+    prevDriftFactor: 0.9,
+    yawRate: 2.0,
+  });
+  assert.ok(counterSteerCatch.counterSteerAssistTorque < activeDrift.counterSteerAssistTorque);
+  assert.ok(counterSteerCatch.rearGripMultiplier < 0.45);
+
+  // Impact classification differentiates light scuffs vs heavy front/rear structural hits
+  assert.equal(classifyCollisionImpact(2.1, 1.0).damageAdded, 0);
+  const frontCrash = classifyCollisionImpact(16.0, 0.9);
+  assert.ok(frontCrash.damageAdded >= 20);
+  assert.equal(frontCrash.heavyImpact, true);
+  assert.ok(frontCrash.frontHit > frontCrash.rearHit);
+
+  // Dynamic prop spawns & Tokyo time-of-day weather normalization
+  const dynProps = getTokyoDynamicPropSpawns();
+  assert.ok(dynProps.length >= 20);
+  assert.ok(dynProps.some((p) => p.kind === 'traffic_cone'));
+  assert.ok(dynProps.some((p) => p.kind === 'water_barrier'));
+  assert.equal(normalizeWeatherMode('clear'), 'day');
+  assert.equal(normalizeWeatherMode('sunset'), 'sunset');
+  assert.equal(normalizeWeatherMode('night'), 'night');
 });

@@ -21,7 +21,6 @@ import {
 } from 'lucide-react';
 import {
   CAR_SPECS,
-  CITY_ROAD_COORDS,
   ENDPOINT_POSITION,
   GRAPHICS_PRESETS,
   WORLD_HALF_EXTENT,
@@ -35,6 +34,7 @@ import {
   type RacingVehicleTelemetry,
   type RacingWeatherMode,
 } from '../engine/racingEngine';
+import { getCachedLondonPhysicsData, loadLondonPhysicsData } from '../three/racingWorldBuilder';
 import { racingService } from '../services/racingService';
 import { racingAudioService } from '../services/racingAudioService';
 import type { PlayerSession } from '../types/game';
@@ -50,6 +50,7 @@ interface OpenWorldRacingGameProps {
 }
 
 const CAM_LABELS = ['Chase Cam', 'Close Chase', 'Cockpit Cam', 'Cinematic'];
+const WEATHER_ORDER: RacingWeatherMode[] = ['dynamic', 'day', 'sunset', 'night', 'rain'];
 const GRAPHICS_ORDER: RacingGraphicsPreset[] = ['low', 'medium', 'high', 'ultra'];
 
 export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
@@ -72,6 +73,8 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
   const [secondsLeft, setSecondsLeft] = useState<number>(20);
   const [speedKmh, setSpeedKmh] = useState<number>(0);
   const [gearLabel, setGearLabel] = useState<string>('N');
+  const [rpmRatio, setRpmRatio] = useState<number>(0.18);
+  const [chassisIntegrity, setChassisIntegrity] = useState<number>(100);
   const [nearEndpoint, setNearEndpoint] = useState(false);
   const [endpointBanner, setEndpointBanner] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -282,13 +285,25 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
       posY: number;
       posZ: number;
       rotY: number;
+      velX: number;
+      velZ: number;
+      yawRate: number;
       speedKmh: number;
       gear: number;
+      rpmRatio: number;
       steeringAngle: number;
       isBraking: boolean;
+      isDrifting: boolean;
+      collisionDamage: number;
+      frontDamage: number;
+      rearDamage: number;
     }) => {
-      setSpeedKmh(t.speedKmh);
-      setGearLabel(computeGearFromSpeed(t.speedKmh, t.gear < 0));
+      const nextGear = computeGearFromSpeed(t.speedKmh, t.gear < 0);
+      const nextIntegrity = Math.max(0, Math.round(100 - t.collisionDamage));
+      setSpeedKmh((prev) => (prev === t.speedKmh ? prev : t.speedKmh));
+      setGearLabel((prev) => (prev === nextGear ? prev : nextGear));
+      setRpmRatio((prev) => (Math.abs(prev - t.rpmRatio) < 0.03 ? prev : t.rpmRatio));
+      setChassisIntegrity((prev) => (prev === nextIntegrity ? prev : nextIntegrity));
 
       const full: RacingVehicleTelemetry = {
         playerId: playerSession.playerId,
@@ -299,10 +314,18 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
         posY: t.posY,
         posZ: t.posZ,
         rotY: t.rotY,
+        velX: t.velX,
+        velZ: t.velZ,
+        yawRate: t.yawRate,
         speedKmh: t.speedKmh,
         gear: t.gear,
+        rpmRatio: t.rpmRatio,
         steeringAngle: t.steeringAngle,
         isBraking: t.isBraking,
+        isDrifting: t.isDrifting,
+        collisionDamage: t.collisionDamage,
+        frontDamage: t.frontDamage,
+        rearDamage: t.rearDamage,
         isDamaged: activePhase === 'breakdown' || activePhase === 'repair',
         repairProgress: activePhase === 'breakdown' || activePhase === 'repair' ? 0 : 100,
         updatedAt: Date.now(),
@@ -324,10 +347,18 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
             posY: t.posY,
             posZ: t.posZ,
             rotY: t.rotY,
+            velX: t.velX,
+            velZ: t.velZ,
+            yawRate: t.yawRate,
             speedKmh: t.speedKmh,
             gear: t.gear,
+            rpmRatio: t.rpmRatio,
             steeringAngle: t.steeringAngle,
             isBraking: t.isBraking,
+            isDrifting: t.isDrifting,
+            collisionDamage: t.collisionDamage,
+            frontDamage: t.frontDamage,
+            rearDamage: t.rearDamage,
           })
           .then((res) => {
             if (Array.isArray(res.vehicles)) {
@@ -348,8 +379,50 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
     [activePhase, myCar, myColor, playerSession.playerId, playerSession.studentName, room.roomCode],
   );
 
-  // Draw Crisp 2D Minimap Radar (Roads, Finish Beacon, Remote Players, My Heading Arrow)
+  // Draw Crisp 2D Minimap Radar (Real London Streets, River Thames, Finish Beacon, Remote Players, My Heading Arrow)
   useEffect(() => {
+    let cancelled = false;
+    let bgCanvas: HTMLCanvasElement | null = null;
+    const renderBgCanvas = () => {
+      const phys = getCachedLondonPhysicsData();
+      const canvas = minimapCanvasRef.current;
+      if (!phys || !canvas) return;
+      const W = canvas.width;
+      const H = canvas.height;
+      const off = document.createElement('canvas');
+      off.width = W;
+      off.height = H;
+      const bctx = off.getContext('2d');
+      if (!bctx) return;
+
+      bctx.fillStyle = '#09111f';
+      bctx.fillRect(0, 0, W, H);
+      // Hyde Park subtle green west tint
+      bctx.fillStyle = 'rgba(22, 101, 52, 0.24)';
+      bctx.fillRect(0, 0, W * 0.25, H);
+
+      const mapToPx = (v: number) => ((v + WORLD_HALF_EXTENT) / (WORLD_HALF_EXTENT * 2)) * W;
+      const stepPx = Math.max(2, (16 / (WORLD_HALF_EXTENT * 2)) * W);
+
+      bctx.fillStyle = 'rgba(14, 165, 233, 0.36)';
+      for (const [rx, rz] of phys.riverPts) {
+        bctx.fillRect(mapToPx(rx) - stepPx * 0.6, mapToPx(rz) - stepPx * 0.6, stepPx * 1.25, stepPx * 1.25);
+      }
+
+      bctx.fillStyle = '#475569';
+      for (const [rx, rz] of phys.roadPts) {
+        bctx.fillRect(mapToPx(rx) - stepPx * 0.55, mapToPx(rz) - stepPx * 0.55, stepPx * 1.15, stepPx * 1.15);
+      }
+      bgCanvas = off;
+    };
+
+    renderBgCanvas();
+    if (!bgCanvas) {
+      loadLondonPhysicsData().then(() => {
+        if (!cancelled) renderBgCanvas();
+      });
+    }
+
     const id = window.setInterval(() => {
       const canvas = minimapCanvasRef.current;
       if (!canvas) return;
@@ -360,33 +433,20 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
       const H = canvas.height;
       const mapToPx = (v: number) => ((v + WORLD_HALF_EXTENT) / (WORLD_HALF_EXTENT * 2)) * W;
 
-      ctx.fillStyle = '#090f1e';
-      ctx.fillRect(0, 0, W, H);
-
-      // Draw city road lines
-      ctx.strokeStyle = '#334155';
-      ctx.lineWidth = 4;
-      for (const c of CITY_ROAD_COORDS) {
-        const px = mapToPx(c);
-        ctx.beginPath();
-        ctx.moveTo(px, 0);
-        ctx.lineTo(px, H);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.moveTo(0, px);
-        ctx.lineTo(W, px);
-        ctx.stroke();
+      if (bgCanvas) {
+        ctx.drawImage(bgCanvas, 0, 0);
+      } else {
+        ctx.fillStyle = '#090f1e';
+        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(mapToPx(-522), mapToPx(-850), 6, mapToPx(140) - mapToPx(-850));
+        ctx.fillRect(mapToPx(-120), mapToPx(380), mapToPx(560) - mapToPx(-120), 5);
       }
-
-      // Coastal Border at North edge
-      ctx.fillStyle = 'rgba(14, 165, 233, 0.25)';
-      ctx.fillRect(0, 0, W, 10);
 
       // Finish Plaza Endpoint Pin
       const ex = mapToPx(ENDPOINT_POSITION.x);
       const ez = mapToPx(ENDPOINT_POSITION.z);
-      ctx.fillStyle = 'rgba(34, 211, 238, 0.35)';
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.38)';
       ctx.beginPath();
       ctx.arc(ex, ez, 9, 0, Math.PI * 2);
       ctx.fill();
@@ -426,7 +486,10 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
       ctx.restore();
     }, 100);
 
-    return () => window.clearInterval(id);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
   }, [vehiclesMap, playerSession.playerId]);
 
   const handleAnswerSelect = async (letter: RacingOptionLetter) => {
@@ -551,7 +614,7 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
       {/* TOP HUD BAR */}
       <div className="pointer-events-none absolute top-3 left-3 right-3 flex flex-wrap items-start justify-between gap-3 z-20">
         {/* Driver & Timer Pill */}
-        <div className="pointer-events-auto flex flex-wrap items-center gap-2 bg-slate-950/85 backdrop-blur-md border border-slate-700/80 rounded-2xl p-2.5 shadow-2xl">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-2 bg-slate-950/92 border border-slate-700/80 rounded-2xl p-2.5 shadow-2xl">
           <button
             type="button"
             onClick={onExit}
@@ -617,7 +680,7 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
 
         {/* Right Controls + Minimap */}
         <div className="pointer-events-auto flex items-start gap-2.5">
-          <div className="bg-slate-950/85 backdrop-blur-md border border-slate-700/80 rounded-2xl p-2 flex flex-col gap-1.5 shadow-xl">
+          <div className="bg-slate-950/92 border border-slate-700/80 rounded-2xl p-2 flex flex-col gap-1.5 shadow-xl">
             <button
               type="button"
               onClick={() => setCameraMode((c) => (c + 1) % 4)}
@@ -629,11 +692,12 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
             <button
               type="button"
               onClick={() =>
-                setWeatherMode((w) => (w === 'dynamic' ? 'clear' : w === 'clear' ? 'rain' : 'dynamic'))
+                setWeatherMode((w) => WEATHER_ORDER[(WEATHER_ORDER.indexOf(w === 'clear' ? 'day' : w) + 1) % WEATHER_ORDER.length])
               }
+              data-testid="owr-weather-btn"
               className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-[10px] font-black text-slate-200 flex items-center gap-1.5 cursor-pointer"
             >
-              {weatherMode === 'rain' ? <CloudRain size={12} /> : <Sun size={12} />} {weatherMode.toUpperCase()}
+              {weatherMode === 'rain' ? <CloudRain size={12} /> : <Sun size={12} />} {(weatherMode === 'clear' ? 'day' : weatherMode).toUpperCase()}
             </button>
             <button
               type="button"
@@ -675,7 +739,7 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
       {/* RIGHT COMPACT LIVE MULTIPLAYER LEADERBOARD */}
       <div className="pointer-events-none absolute top-48 right-3 z-20 hidden sm:block">
         <div
-          className="pointer-events-auto w-56 bg-slate-950/82 backdrop-blur-md border border-slate-800 rounded-2xl p-3 shadow-xl space-y-2"
+          className="pointer-events-auto w-56 bg-slate-950/90 border border-slate-800 rounded-2xl p-3 shadow-xl space-y-2"
           data-testid="owr-live-leaderboard"
         >
           <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 flex items-center justify-between">
@@ -743,7 +807,7 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
       {/* BOTTOM RACING HUD: Speedometer, Gear, Damage Status, Optional On-Screen Pedals */}
       <div className="pointer-events-none absolute bottom-3 left-3 right-3 flex flex-wrap items-end justify-between gap-3 z-20">
         {/* Compact Touch / Mouse Steering Controls */}
-        <div className="pointer-events-auto flex items-center gap-1.5 bg-slate-950/75 backdrop-blur-md border border-slate-800 rounded-2xl p-2">
+        <div className="pointer-events-auto flex items-center gap-1.5 bg-slate-950/88 border border-slate-800 rounded-2xl p-2">
           <button
             type="button"
             onPointerDown={() => { touchControlsRef.current.left = true; }}
@@ -791,18 +855,24 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
           </button>
         </div>
 
-        {/* Digital Speedometer + Gear + Vehicle Condition */}
-        <div className="pointer-events-auto bg-slate-950/88 backdrop-blur-md border border-slate-700/80 rounded-2xl px-5 py-3 flex items-center gap-5 shadow-2xl">
+        {/* Digital Speedometer + Multi-Gear RPM + Collision Integrity */}
+        <div className="pointer-events-auto bg-slate-950/92 border border-slate-700/80 rounded-2xl px-5 py-3 flex items-center gap-5 shadow-2xl">
           <div className="flex items-center gap-2.5">
             <Gauge size={22} className="text-cyan-400" />
-            <div>
+            <div className="min-w-[126px]">
               <p className="text-2xl font-black tabular-nums leading-none text-white" data-testid="owr-speedometer">
                 {speedKmh} <span className="text-xs font-bold text-slate-400">KM/H</span>
               </p>
+              <div className="mt-1.5 h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-75 ${rpmRatio > 0.85 ? 'bg-rose-500' : rpmRatio > 0.65 ? 'bg-amber-400' : 'bg-cyan-400'}`}
+                  style={{ width: `${Math.round(rpmRatio * 100)}%` }}
+                />
+              </div>
               <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mt-1">
                 Status:{' '}
-                <span className={isDamaged ? 'text-rose-400' : 'text-emerald-400'}>
-                  {isDamaged ? 'DAMAGED' : 'OPTIMAL'}
+                <span className={isDamaged ? 'text-rose-400' : chassisIntegrity < 75 ? 'text-amber-400' : 'text-emerald-400'}>
+                  {isDamaged ? 'DAMAGED' : chassisIntegrity < 100 ? `BODY ${chassisIntegrity}%` : 'OPTIMAL'}
                 </span>
               </p>
             </div>
@@ -877,7 +947,7 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
 
       {/* PHASE 4: VEHICLE BREAKDOWN WARNING */}
       {activePhase === 'breakdown' && !inRepairBay && (
-        <div className="absolute inset-0 z-30 bg-rose-950/55 backdrop-blur-[2px] flex items-center justify-center p-4" data-testid="owr-breakdown-modal">
+        <div className="absolute inset-0 z-30 bg-rose-950/80 flex items-center justify-center p-4" data-testid="owr-breakdown-modal">
           <div className="w-full max-w-md bg-slate-900 border-2 border-rose-500 rounded-3xl p-7 text-center space-y-5 shadow-2xl">
             <div className="w-16 h-16 rounded-2xl bg-rose-500/20 text-rose-400 flex items-center justify-center mx-auto animate-pulse">
               <AlertTriangle size={36} />
@@ -909,7 +979,7 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
       {/* PHASE 5: INTERACTIVE 3D VEHICLE REPAIR BAY (Car spins visibly behind bottom mechanic dock) */}
       {activePhase === 'breakdown' && inRepairBay && (
         <div className="pointer-events-none absolute inset-x-0 bottom-16 z-30 flex justify-center p-4" data-testid="owr-repair-bay">
-          <div className="pointer-events-auto w-full max-w-3xl bg-slate-950/92 backdrop-blur-md border border-amber-500/60 rounded-3xl p-5 shadow-2xl space-y-4">
+          <div className="pointer-events-auto w-full max-w-3xl bg-slate-950/95 border border-amber-500/60 rounded-3xl p-5 shadow-2xl space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-[10px] font-black uppercase tracking-widest text-amber-400 flex items-center gap-1">
@@ -989,7 +1059,7 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
 
       {/* GAME COMPLETION: INDIVIDUAL VICTORY SEQUENCE */}
       {activePhase === 'completed' && raceSession && (
-        <div className="absolute inset-0 z-40 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto" data-testid="owr-victory-modal">
+        <div className="absolute inset-0 z-40 bg-slate-950/92 flex items-center justify-center p-4 overflow-y-auto" data-testid="owr-victory-modal">
           <div className="w-full max-w-2xl bg-slate-900 border border-cyan-400/50 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-5">
               <div className="flex items-center gap-3">

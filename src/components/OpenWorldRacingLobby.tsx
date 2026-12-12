@@ -25,6 +25,7 @@ import {
 } from '../engine/racingEngine';
 import { racingService } from '../services/racingService';
 import { preloadRacingGlbModels } from '../three/racingCarMesh';
+import { loadLondonPhysicsData } from '../three/racingWorldBuilder';
 import type { PlayerSession } from '../types/game';
 
 interface OpenWorldRacingLobbyProps {
@@ -39,7 +40,7 @@ interface OpenWorldRacingLobbyProps {
   onBack: () => void;
 }
 
-const CAR_ORDER: RacingCarType[] = ['sports', 'supercar', 'muscle', 'suv', 'sedan'];
+const CAR_ORDER: RacingCarType[] = ['sports', 'supercar', 'muscle', 'suv', 'sedan', 'polycraft', 'amg_gt3'];
 
 export const OpenWorldRacingLobby: React.FC<OpenWorldRacingLobbyProps> = ({
   session,
@@ -69,9 +70,10 @@ export const OpenWorldRacingLobby: React.FC<OpenWorldRacingLobbyProps> = ({
   selectedCarRef.current = selectedCar;
   selectedColorRef.current = selectedColor;
 
-  // Fetch available System Design topics & warm up Blender GLB assets cleanly in background
+  // Fetch available System Design topics & warm up Blender GLB + London Physics JSON cleanly in background
   useEffect(() => {
     preloadRacingGlbModels();
+    void loadLondonPhysicsData();
     void racingService.getQuestionSets().then((info) => {
       setAvailableCategories(info.categories || []);
       setMaxPoolSize(Math.max(1, info.totalActive || 18));
@@ -353,10 +355,11 @@ export const OpenWorldRacingLobby: React.FC<OpenWorldRacingLobbyProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-3">
             {CAR_ORDER.map((carId) => {
               const spec = CAR_SPECS[carId];
               const isSelected = selectedCar === carId;
+              const badgeLabel = carId === 'amg_gt3' ? 'GT3' : carId === 'polycraft' ? 'HYPER' : carId.toUpperCase();
               return (
                 <button
                   key={carId}
@@ -369,10 +372,10 @@ export const OpenWorldRacingLobby: React.FC<OpenWorldRacingLobbyProps> = ({
                       : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-1">
                     <span className="text-xs font-black uppercase tracking-tight text-white">{spec.name}</span>
                     <span className="px-2 py-0.5 rounded-md bg-slate-800 text-[10px] font-bold text-slate-300 uppercase">
-                      {carId}
+                      {badgeLabel}
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-400 leading-snug min-h-[30px]">{spec.tagline}</p>
@@ -444,9 +447,11 @@ export const OpenWorldRacingLobby: React.FC<OpenWorldRacingLobbyProps> = ({
                     onChange={(e) => setWeatherMode(e.target.value as RacingWeatherMode)}
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold text-white"
                   >
-                    <option value="dynamic">Dynamic Day/Night & Rain</option>
-                    <option value="clear">Clear Sunny</option>
-                    <option value="rain">Rain & Wet Roads</option>
+                    <option value="dynamic">Dynamic London Cycle</option>
+                    <option value="day">London Day</option>
+                    <option value="sunset">London Sunset</option>
+                    <option value="night">London Night</option>
+                    <option value="rain">Rain &amp; Wet Asphalt</option>
                   </select>
                 </div>
               </div>

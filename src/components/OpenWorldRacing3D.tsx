@@ -5,11 +5,15 @@ import {
   CAR_SPECS,
   GRAPHICS_PRESETS,
   WORLD_HALF_EXTENT,
-  computeGearFromSpeed,
+  classifyCollisionImpact,
+  computeDriftPhysicsStep,
+  computeMultiGearRpm,
   filterInterestedVehicles,
   getRacingSpawnTransform,
+  getTokyoDynamicPropSpawns,
   isOnAsphaltRoad,
   isPlayerWithinEndpoint,
+  normalizeWeatherMode,
   type RacingCarType,
   type RacingGraphicsPreset,
   type RacingPhase,
@@ -22,7 +26,12 @@ import {
   updateCarRigVisuals,
   type RacingCarRig,
 } from '../three/racingCarMesh';
-import { buildOpenWorldCity, type CityCollider } from '../three/racingWorldBuilder';
+import {
+  buildOpenWorldCity,
+  sampleLondonGroundHeight,
+  type CityCollider,
+  type LondonPhysicsData,
+} from '../three/racingWorldBuilder';
 import { racingAudioService } from '../services/racingAudioService';
 
 export interface TouchControlState {
@@ -53,10 +62,18 @@ interface OpenWorldRacing3DProps {
     posY: number;
     posZ: number;
     rotY: number;
+    velX: number;
+    velZ: number;
+    yawRate: number;
     speedKmh: number;
     gear: number;
+    rpmRatio: number;
     steeringAngle: number;
     isBraking: boolean;
+    isDrifting: boolean;
+    collisionDamage: number;
+    frontDamage: number;
+    rearDamage: number;
   }) => void;
   onNearEndpointChange: (near: boolean) => void;
 }
@@ -70,9 +87,14 @@ interface RemoteRigEntry {
   yawRate: number;
 }
 
-/**
- * Prevents external chase / cinematic cameras from clipping inside city buildings or below ground.
- */
+interface DynamicPropEntry {
+  id: number;
+  body: CANNON.Body;
+  spawnX: number;
+  spawnZ: number;
+  halfY: number;
+}
+
 function resolveCameraCollision(
   carPos: THREE.Vector3,
   desiredEye: THREE.Vector3,
@@ -86,8 +108,9 @@ function resolveCameraCollision(
     const px = THREE.MathUtils.lerp(carPos.x, safe.x, t);
     const py = THREE.MathUtils.lerp(carPos.y + 0.9, safe.y, t);
     const pz = THREE.MathUtils.lerp(carPos.z, safe.z, t);
-    if (py > 26) continue;
+    if (py > 32) continue;
     for (const col of colliders) {
+      if (col.height && py > col.height) continue;
       if (px >= col.minX - 0.5 && px <= col.maxX + 0.5 && pz >= col.minZ - 0.5 && pz <= col.maxZ + 0.5) {
         const pullT = Math.max(0.18, (s - 1) / steps);
         safe.set(
@@ -160,7 +183,7 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
     const spec = CAR_SPECS[myCarType] ?? CAR_SPECS.sports;
     const spawn = getRacingSpawnTransform(spawnIndex);
 
-    // 1. Hardware-Adaptive AAA WebGL Renderer (Filmic ToneMapping + Shadows)
+    // 1. Hardware-Adaptive AAA WebGL Renderer (Filmic ToneMapping + Soft Shadows)
     const rawCfg = GRAPHICS_PRESETS[requestedPreset] ?? GRAPHICS_PRESETS.high;
     const renderer = new THREE.WebGLRenderer({
       antialias: rawCfg.antialias,
@@ -178,12 +201,14 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
     const presetCfg = GRAPHICS_PRESETS[effectivePreset];
     const enableShadows = presetCfg.shadows && !isSoftwareWebGL;
 
-    renderer.setPixelRatio(isSoftwareWebGL ? 0.85 : Math.min(window.devicePixelRatio || 1, presetCfg.pixelRatioMax));
+    renderer.setPixelRatio(
+      isSoftwareWebGL ? 0.55 : Math.min(window.devicePixelRatio || 1, presetCfg.pixelRatioMax),
+    );
     renderer.setSize(container.clientWidth || 800, container.clientHeight || 600);
     renderer.shadowMap.enabled = enableShadows;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
+    renderer.toneMappingExposure = 1.18;
     renderer.domElement.tabIndex = 0;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
@@ -193,16 +218,16 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
       62,
       (container.clientWidth || 800) / Math.max(1, container.clientHeight || 600),
       0.2,
-      presetCfg.maxDrawDist,
+      isSoftwareWebGL ? Math.min(360, presetCfg.maxDrawDist) : presetCfg.maxDrawDist,
     );
 
-    // 2. Build AAA City Environment (Blender Architectural Towers, PBR Asphalt, Dynamic PMREM & Weather)
+    // 2. Build Photorealistic Tokyo City Environment
     const worldEnv = buildOpenWorldCity(scene, {
       renderer,
       graphicsPreset: enableShadows ? effectivePreset : (effectivePreset === 'low' ? 'low' : 'medium'),
     });
 
-    // 3. Build Detailed Blender Player Vehicle Rig (no floating name badge blocking center sightline for local player)
+    // 3. Build Detailed Blender Hero Vehicle Rig
     const myRig = buildRacingCarRig(
       myCarType,
       myCarColor,
@@ -213,34 +238,104 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
     );
     scene.add(myRig.root);
 
-    // 4. CANNON-ES Heavy RaycastVehicle Physics Simulation
+    // 4. CANNON-ES Rigid-Body Physics World + Contact Materials (London Heightfield, Buildings, Props, Suspension & Drift!)
     const physicsWorld = new CANNON.World({
       gravity: new CANNON.Vec3(0, -14.8, 0),
     });
-    physicsWorld.broadphase = new CANNON.SAPBroadphase(physicsWorld);
+    physicsWorld.broadphase = new CANNON.NaiveBroadphase();
+    physicsWorld.allowSleep = true;
+
+    const groundPhysMat = new CANNON.Material('ground');
+    const chassisPhysMat = new CANNON.Material('chassis');
+    const wallPhysMat = new CANNON.Material('wall');
+    const propPhysMat = new CANNON.Material('prop');
+
     physicsWorld.defaultContactMaterial.friction = 0.28;
+    physicsWorld.addContactMaterial(
+      new CANNON.ContactMaterial(chassisPhysMat, wallPhysMat, { friction: 0.34, restitution: 0.16 }),
+    );
+    physicsWorld.addContactMaterial(
+      new CANNON.ContactMaterial(chassisPhysMat, propPhysMat, { friction: 0.22, restitution: 0.32 }),
+    );
+    physicsWorld.addContactMaterial(
+      new CANNON.ContactMaterial(propPhysMat, groundPhysMat, { friction: 0.68, restitution: 0.12 }),
+    );
 
-    const groundBody = new CANNON.Body({
+    // Temporary flat ground before London Heightfield JSON finishes streaming (~30ms)
+    const fallbackGroundBody = new CANNON.Body({
       type: CANNON.Body.STATIC,
-      shape: new CANNON.Box(new CANNON.Vec3(650, 1, 650)),
+      material: groundPhysMat,
+      shape: new CANNON.Box(new CANNON.Vec3(1100, 1, 1100)),
     });
-    groundBody.position.set(0, -1, 0);
-    physicsWorld.addBody(groundBody);
+    fallbackGroundBody.position.set(0, -1, 0);
+    physicsWorld.addBody(fallbackGroundBody);
 
-    // Physical Road Speed Bump Ridges along main boulevards so suspension visibly compresses & rebounds
-    const bumpShape = new CANNON.Box(new CANNON.Vec3(11, 0.042, 0.48));
-    for (const bz of [-180, -60, 60, 180]) {
-      for (const bx of [-120, 0, 120]) {
-        const bump = new CANNON.Body({ type: CANNON.Body.STATIC, shape: bumpShape });
-        bump.position.set(bx, 0.018, bz);
-        physicsWorld.addBody(bump);
+    let londonPhysData: LondonPhysicsData | null = null;
+    let activeStaticColliders: CANNON.Body[] = [];
+    const activeWindowColliders: CityCollider[] = [];
+    let lastWindowAnchorX = Number.NaN;
+    let lastWindowAnchorZ = Number.NaN;
+    let unmounted = false;
+
+    const syncSpatialWindowColliders = (cx: number, cz: number, force = false) => {
+      if (!londonPhysData || worldEnv.colliders.length === 0) return;
+      if (!force && Math.hypot(cx - lastWindowAnchorX, cz - lastWindowAnchorZ) < 22) return;
+      lastWindowAnchorX = cx;
+      lastWindowAnchorZ = cz;
+      for (const oldBody of activeStaticColliders) {
+        physicsWorld.removeBody(oldBody);
       }
+      activeStaticColliders = [];
+      activeWindowColliders.length = 0;
+
+      const winR = 88;
+      for (const col of worldEnv.colliders) {
+        if (col.maxX < cx - winR || col.minX > cx + winR || col.maxZ < cz - winR || col.minZ > cz + winR) {
+          continue;
+        }
+        const hx = Math.max(0.5, (col.maxX - col.minX) * 0.5);
+        const hz = Math.max(0.5, (col.maxZ - col.minZ) * 0.5);
+        const halfH = col.isRiver ? 3.0 : 6.0;
+        const baseY = col.baseY ?? 0;
+        const b = new CANNON.Body({
+          type: CANNON.Body.STATIC,
+          material: wallPhysMat,
+          shape: new CANNON.Box(new CANNON.Vec3(hx, halfH, hz)),
+        });
+        b.position.set((col.minX + col.maxX) * 0.5, baseY + halfH - 0.5, (col.minZ + col.maxZ) * 0.5);
+        physicsWorld.addBody(b);
+        activeStaticColliders.push(b);
+        if (!col.isRiver) {
+          activeWindowColliders.push(col);
+        }
+      }
+    };
+
+    // Dynamic Movable Rigid-Body Street Objects (Traffic Cones, Barriers, Trash Bins, Street Signs)
+    const dynamicProps: DynamicPropEntry[] = [];
+    for (const sp of getTokyoDynamicPropSpawns()) {
+      const body = new CANNON.Body({
+        mass: sp.massKg,
+        material: propPhysMat,
+        linearDamping: 0.22,
+        angularDamping: 0.30,
+        allowSleep: true,
+        sleepSpeedLimit: 0.25,
+        sleepTimeLimit: 0.6,
+        shape: new CANNON.Box(new CANNON.Vec3(sp.halfExtents[0], sp.halfExtents[1], sp.halfExtents[2])),
+      });
+      body.position.set(sp.x, sp.halfExtents[1] + 0.02, sp.z);
+      body.quaternion.setFromEuler(0, sp.rotY, 0);
+      body.sleep();
+      physicsWorld.addBody(body);
+      dynamicProps.push({ id: sp.id, body, spawnX: sp.x, spawnZ: sp.z, halfY: sp.halfExtents[1] });
     }
 
     const [bw, bh, bl] = spec.chassisSize;
     const chassisShape = new CANNON.Box(new CANNON.Vec3(bw * 0.45, bh * 0.44, bl * 0.48));
     const chassisBody = new CANNON.Body({
       mass: spec.massKg,
+      material: chassisPhysMat,
       linearDamping: 0.10,
       angularDamping: 0.46,
       allowSleep: false,
@@ -254,6 +349,65 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
       chassisBody.position.set(spawn.x, spec.wheelRadius + spec.suspensionRestLength + 0.14, spawn.z);
       chassisBody.quaternion.setFromEuler(0, spawn.rotY, 0);
     }
+
+    // Real Collision Impact Damage & Audio/Shake State (strictly independent of educational breakdown!)
+    let collisionDamage = 0;
+    let frontDamage = 0;
+    let rearDamage = 0;
+    let impactShake = 0;
+    let sparkTimer = 0;
+    let lastImpactAt = 0;
+    let dynamicPropsHitCount = 0;
+    let wallHitCount = 0;
+    let lastWallImpactVel = 0;
+
+    chassisBody.addEventListener('collide', (ev: { body: CANNON.Body; contact: CANNON.ContactEquation }) => {
+      const other = ev.body;
+      if (other === fallbackGroundBody || other.material === groundPhysMat) return;
+      const nowMs = performance.now();
+      const impactVel = Math.abs(ev.contact.getImpactVelocityAlongNormal());
+      if (impactVel < 1.2) return;
+
+      // Wake dynamic props when bumped lightly or cleanly
+      if (other.mass > 0 && other.material === propPhysMat) {
+        dynamicPropsHitCount += 1;
+        if (nowMs - lastImpactAt > 110 && impactVel > 2.5) {
+          lastImpactAt = nowMs;
+          racingAudioService.playCollisionImpact(Math.min(0.4, impactVel / 18));
+        }
+        return;
+      }
+
+      // Heavy Structure / Building Impact -> Velocity-scaled Crash Damage, Sparks & Camera Shake
+      if (nowMs - lastImpactAt < 140) return;
+      const q = new THREE.Quaternion(
+        chassisBody.quaternion.x,
+        chassisBody.quaternion.y,
+        chassisBody.quaternion.z,
+        chassisBody.quaternion.w,
+      );
+      const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
+      const cn = ev.contact.ni;
+      const normalFlip = ev.contact.bi === chassisBody ? 1 : -1;
+      const hitDirDot = -(cn.x * normalFlip * fwd.x + cn.z * normalFlip * fwd.z);
+
+      const outcome = classifyCollisionImpact(impactVel, hitDirDot);
+      wallHitCount += 1;
+      lastWallImpactVel = Number(impactVel.toFixed(2));
+      if (outcome.damageAdded > 0) {
+        lastImpactAt = nowMs;
+        collisionDamage = Math.min(100, collisionDamage + outcome.damageAdded);
+        frontDamage = Math.min(1, frontDamage + outcome.frontHit);
+        rearDamage = Math.min(1, rearDamage + outcome.rearHit);
+        impactShake = Math.max(impactShake, outcome.shakeIntensity * 0.48);
+        sparkTimer = Math.max(sparkTimer, outcome.heavyImpact ? 0.34 : 0.18);
+        racingAudioService.playCollisionImpact(outcome.shakeIntensity);
+      } else if (impactVel > 2.0 && nowMs - lastImpactAt > 200) {
+        lastImpactAt = nowMs;
+        impactShake = Math.max(impactShake, 0.12);
+        racingAudioService.playCollisionImpact(0.22);
+      }
+    });
 
     const vehicle = new CANNON.RaycastVehicle({
       chassisBody,
@@ -290,6 +444,34 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
     vehicle.addWheel({ ...wheelOptions, chassisConnectionPointLocal: new CANNON.Vec3(ax, wy, rearZ) });
     vehicle.addToWorld(physicsWorld);
 
+    // Swap in London Heightfield + Spatial Window Wall Colliders as soon as london_physics.json resolves
+    worldEnv.physicsReadyPromise
+      .then((data) => {
+        if (unmounted || !data) return;
+        londonPhysData = data;
+        physicsWorld.removeBody(fallbackGroundBody);
+        const hfShape = new CANNON.Heightfield(data.heights, { elementSize: data.hfStep });
+        const hfBody = new CANNON.Body({
+          type: CANNON.Body.STATIC,
+          material: groundPhysMat,
+        });
+        hfBody.addShape(hfShape);
+        hfBody.position.set(data.hfMinX, 0, data.hfMaxZ);
+        hfBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
+        physicsWorld.addBody(hfBody);
+
+        const spawnG = sampleLondonGroundHeight(data, chassisBody.position.x, chassisBody.position.z);
+        if (chassisBody.position.y < spawnG + 0.35) {
+          chassisBody.position.y = spawnG + spec.wheelRadius + spec.suspensionRestLength + 0.14;
+        }
+        for (const dp of dynamicProps) {
+          const gy = sampleLondonGroundHeight(data, dp.spawnX, dp.spawnZ);
+          dp.body.position.y = gy + dp.halfY + 0.02;
+        }
+        syncSpatialWindowColliders(chassisBody.position.x, chassisBody.position.z, true);
+      })
+      .catch(() => {});
+
     // 5. Keyboard & Pointer Event Listeners
     const keys: Record<string, boolean> = {};
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -325,9 +507,11 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
     };
     window.addEventListener('resize', onResize);
 
-    // 6. State Trackers for Suspension, Drift Marks, Weight Transfer & Camera Smoothing
+    // 6. State Trackers for Suspension, Drift Physics, Camera & Multiplayer Dead-Reckoning
     const remoteRigs = new Map<string, RemoteRigEntry>();
-    const camPosSmooth = new THREE.Vector3(spawn.x, 4.4, spawn.z + 9.5);
+    const spawnFwdX = -Math.sin(spawn.rotY);
+    const spawnFwdZ = -Math.cos(spawn.rotY);
+    const camPosSmooth = new THREE.Vector3(spawn.x - spawnFwdX * 9.5, 4.4, spawn.z - spawnFwdZ * 9.5);
     const camLookSmooth = new THREE.Vector3(spawn.x, 1.3, spawn.z);
 
     let animId = 0;
@@ -336,6 +520,7 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
     let elapsedCycle = 28;
     let lastTelemetryPush = 0;
     let currentSteer = 0;
+    let prevDriftFactor = 0;
     let wasNearEndpoint = false;
     let repairOrbitAngle = 0;
     let lastScreechSoundAt = 0;
@@ -343,16 +528,17 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
     let prevForwardSpeedMs = 0;
     let smoothPitch = 0;
     let smoothRoll = 0;
-    let cockpitWasSet = false;
+    let prevYaw = spawn.rotY;
 
-    const eulerTmp = new THREE.Euler(0, 0, 0, 'YXZ');
     const quatTmp = new THREE.Quaternion();
+    const eulerTmp = new THREE.Euler(0, 0, 0, 'YXZ');
     const posTmp = new THREE.Vector3();
     const wheelOffsetsTmp: [number, number, number, number] = [0, 0, 0, 0];
 
     const animate = (now: number) => {
       const rawDt = Math.max(0.001, (now - lastTime) / 1000);
-      const dt = Math.min(0.10, rawDt);
+      // Fixed 1/60s substeps prevent slow-motion physics on software/low-FPS GPUs without tunneling
+      const dt = Math.min(isSoftwareWebGL ? 0.36 : 0.18, rawDt);
       lastTime = now;
       elapsedCycle += dt;
 
@@ -380,62 +566,69 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
       const lateralSpeedMs = velVec.dot(rightVec);
       const speedKmh = velVec.length() * 3.6;
 
-      const wMode = weatherModeRef.current;
+      const wMode = normalizeWeatherMode(weatherModeRef.current);
       const isRain = wMode === 'rain' || (wMode === 'dynamic' && Math.floor(elapsedCycle / 50) % 2 === 1);
       const onRoad = isOnAsphaltRoad(chassisBody.position.x, chassisBody.position.z);
-      const surfaceGrip = (onRoad ? 1.0 : 0.78) * (isRain ? 0.76 : 1.0);
+      const surfaceGrip = (onRoad ? 1.0 : 0.76) * (isRain ? 0.72 : 1.0);
 
-      // Speed-adaptive realistic steering
-      const steerTarget = wantLeft ? spec.maxSteerRad : wantRight ? -spec.maxSteerRad : 0;
-      const speedSteerScale = THREE.MathUtils.clamp(1 - speedKmh / (spec.maxSpeedKmh * 1.32), 0.38, 1.0);
-      currentSteer = THREE.MathUtils.lerp(currentSteer, steerTarget * speedSteerScale, Math.min(1, dt * 8.0));
+      // Speed-adaptive steering (progressive turn-in with wheel-well clearance lock)
+      const effectiveMaxSteer = Math.min(spec.maxSteerRad, 0.48);
+      const steerTarget = wantLeft ? effectiveMaxSteer : wantRight ? -effectiveMaxSteer : 0;
+      const speedSteerScale = THREE.MathUtils.clamp(1 - speedKmh / (spec.maxSpeedKmh * 1.28), 0.36, 1.0);
+      currentSteer = THREE.MathUtils.lerp(currentSteer, steerTarget * speedSteerScale, Math.min(1, dt * 8.4));
       vehicle.setSteeringValue(currentSteer, 0);
       vehicle.setSteeringValue(currentSteer, 1);
 
-      // Torque curve & progressive rear-wheel slip drifting
+      // Physical Slip-Angle Drift Calculation + Traction Control + Braking
+      const driftRes = computeDriftPhysicsStep({
+        dt,
+        speedKmh,
+        forwardSpeedMs,
+        lateralSpeedMs,
+        steerAngleRad: currentSteer,
+        wantThrottle: wantFwd,
+        wantHandbrake: canDrive && Boolean(wantHandbrake),
+        prevDriftFactor,
+        yawRate: chassisBody.angularVelocity.y,
+      });
+      prevDriftFactor = driftRes.nextDriftFactor;
+
       let engineForce = 0;
       let brakeForce = 0;
       let rearBrake = 0;
 
-      const frontGrip = spec.frictionSlip * surfaceGrip;
-      let rearGrip = spec.frictionSlip * surfaceGrip;
-      let isDrifting = false;
+      const frontGrip = spec.frictionSlip * surfaceGrip * driftRes.frontGripMultiplier;
+      const rearGrip = spec.frictionSlip * surfaceGrip * driftRes.rearGripMultiplier;
 
       if (!canDrive) {
         chassisBody.velocity.x *= 0.85;
         chassisBody.velocity.z *= 0.85;
         brakeForce = spec.brakeForce * 1.45;
         rearBrake = spec.brakeForce * 1.45;
-      } else if (wantHandbrake && speedKmh > 12) {
-        // When holding throttle + handbrake, drop rear lateral traction smoothly without stalling momentum
-        rearBrake = wantFwd ? spec.brakeForce * 0.24 : spec.brakeForce * 1.25;
-        rearGrip = spec.frictionSlip * surfaceGrip * 0.34;
-        isDrifting = Math.abs(lateralSpeedMs) > 1.8 || Math.abs(currentSteer) > 0.12;
-      } else if (Math.abs(lateralSpeedMs) > 4.6 && speedKmh > 55) {
-        // High-speed natural lateral oversteer slip
-        rearGrip = spec.frictionSlip * surfaceGrip * 0.62;
-        isDrifting = true;
+      } else {
+        rearBrake = spec.brakeForce * driftRes.rearBrakeScale;
+        if (driftRes.counterSteerAssistTorque !== 0) {
+          chassisBody.applyTorque(new CANNON.Vec3(0, driftRes.counterSteerAssistTorque, 0));
+        }
+
+        const speedRatio = THREE.MathUtils.clamp(speedKmh / spec.maxSpeedKmh, 0, 1);
+        const torqueScale = 1.40 - speedRatio * 0.56;
+        if (wantFwd && speedKmh < spec.maxSpeedKmh) {
+          engineForce = spec.engineForce * torqueScale * (onRoad ? 1.0 : 0.82) * (isRain ? 0.90 : 1.0);
+        } else if (wantBack) {
+          if (forwardSpeedMs > 1.5) {
+            brakeForce = spec.brakeForce * surfaceGrip;
+            rearBrake = Math.max(rearBrake, spec.brakeForce * surfaceGrip);
+          } else if (speedKmh < spec.maxSpeedKmh * 0.42) {
+            engineForce = -spec.engineForce * 0.56;
+          }
+        }
       }
 
       vehicle.wheelInfos[0].frictionSlip = frontGrip;
       vehicle.wheelInfos[1].frictionSlip = frontGrip;
       vehicle.wheelInfos[2].frictionSlip = rearGrip;
       vehicle.wheelInfos[3].frictionSlip = rearGrip;
-
-      if (canDrive) {
-        const speedRatio = THREE.MathUtils.clamp(speedKmh / spec.maxSpeedKmh, 0, 1);
-        const torqueScale = 1.38 - speedRatio * 0.58;
-        if (wantFwd && speedKmh < spec.maxSpeedKmh) {
-          engineForce = spec.engineForce * torqueScale * (onRoad ? 1.0 : 0.82);
-        } else if (wantBack) {
-          if (forwardSpeedMs > 1.5) {
-            brakeForce = spec.brakeForce * surfaceGrip;
-            rearBrake = spec.brakeForce * surfaceGrip;
-          } else if (speedKmh < spec.maxSpeedKmh * 0.42) {
-            engineForce = -spec.engineForce * 0.56;
-          }
-        }
-      }
 
       vehicle.applyEngineForce(engineForce, 2);
       vehicle.applyEngineForce(engineForce, 3);
@@ -444,36 +637,43 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
       vehicle.setBrake(rearBrake, 2);
       vehicle.setBrake(rearBrake, 3);
 
-      // Step Physics
-      physicsWorld.step(1 / 60, dt, 6);
+      syncSpatialWindowColliders(chassisBody.position.x, chassisBody.position.z, false);
 
-      // Resolve City Collisions cleanly
-      const carRadius = Math.max(bw, bl) * 0.44;
-      const cx = chassisBody.position.x;
-      const cz = chassisBody.position.z;
-      for (const col of worldEnv.colliders) {
-        const nearestX = Math.max(col.minX, Math.min(col.maxX, cx));
-        const nearestZ = Math.max(col.minZ, Math.min(col.maxZ, cz));
-        const dx = cx - nearestX;
-        const dz = cz - nearestZ;
-        const distSq = dx * dx + dz * dz;
-        if (distSq < carRadius * carRadius) {
-          const dist = Math.sqrt(distSq) || 0.001;
-          const overlap = carRadius - dist;
-          const nx = dx / dist;
-          const nz = dz / dist;
-          chassisBody.position.x += nx * overlap;
-          chassisBody.position.z += nz * overlap;
-          chassisBody.velocity.x *= -0.28;
-          chassisBody.velocity.z *= -0.28;
+      // Step Rigid-Body Physics World
+      physicsWorld.step(1 / 60, dt, isSoftwareWebGL ? 22 : 11);
+
+      // Wake nearby dynamic props before impact proximity + sync awake movable props to Three.js meshes
+      let movedProps = 0;
+      for (const dp of dynamicProps) {
+        const dx = dp.body.position.x - chassisBody.position.x;
+        const dz = dp.body.position.z - chassisBody.position.z;
+        if (dx * dx + dz * dz < 49 && dp.body.sleepState === CANNON.Body.SLEEPING) {
+          dp.body.wakeUp();
+        }
+        if (Math.hypot(dp.body.position.x - dp.spawnX, dp.body.position.z - dp.spawnZ) > 0.25) {
+          movedProps += 1;
+        }
+        if (dp.body.sleepState !== CANNON.Body.SLEEPING) {
+          const vis = worldEnv.dynamicPropVisuals.get(dp.id);
+          if (vis) {
+            vis.position.set(dp.body.position.x, dp.body.position.y, dp.body.position.z);
+            vis.quaternion.set(
+              dp.body.quaternion.x,
+              dp.body.quaternion.y,
+              dp.body.quaternion.z,
+              dp.body.quaternion.w,
+            );
+          }
         }
       }
 
+      // World Perimeter Safety Bounds Clamp
       chassisBody.position.x = THREE.MathUtils.clamp(chassisBody.position.x, -WORLD_HALF_EXTENT, WORLD_HALF_EXTENT);
       chassisBody.position.z = THREE.MathUtils.clamp(chassisBody.position.z, -WORLD_HALF_EXTENT, WORLD_HALF_EXTENT);
-      chassisBody.position.y = THREE.MathUtils.clamp(chassisBody.position.y, 0.25, 4.0);
+      const minGroundClamp = worldEnv.getGroundHeightAt(chassisBody.position.x, chassisBody.position.z) - 0.5;
+      chassisBody.position.y = THREE.MathUtils.clamp(chassisBody.position.y, Math.max(-4.0, minGroundClamp), 32.0);
 
-      // Sync Independent 4-Wheel Suspension Compression/Rebound from CANNON RaycastVehicle
+      // Sync Independent 4-Wheel Suspension Compression/Rebound
       const wheelContactSnapshot = vehicle.wheelInfos.map((wi) => Boolean(wi.isInContact));
       let avgWheelBottomY = 0;
       for (let i = 0; i < 4; i += 1) {
@@ -486,7 +686,6 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
       }
       avgWheelBottomY *= 0.25;
 
-      // Ground off-road micro-roughness vibration for authentic tactile feedback
       const offRoadRipple = !onRoad && speedKmh > 12 ? Math.sin(elapsedCycle * 28) * 0.018 : 0;
       myRig.root.position.set(
         chassisBody.position.x,
@@ -500,22 +699,25 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
         chassisBody.quaternion.w,
       );
       eulerTmp.setFromQuaternion(myRig.root.quaternion, 'YXZ');
+      const yawRate = (eulerTmp.y - prevYaw) / dt;
+      prevYaw = eulerTmp.y;
 
-      // Weight Transfer: Pitch on Braking/Accel & Roll on Cornering Lateral G
+      // Weight Transfer Pitch/Roll
       const accelMs2 = (forwardSpeedMs - prevForwardSpeedMs) / dt;
       prevForwardSpeedMs = forwardSpeedMs;
-      const pitchTarget = THREE.MathUtils.clamp(-accelMs2 * 0.0028, -0.045, 0.045);
-      const rollTarget = THREE.MathUtils.clamp(lateralSpeedMs * 0.009 - currentSteer * 0.055, -0.085, 0.085);
+      const pitchTarget = THREE.MathUtils.clamp(-accelMs2 * 0.0032, -0.052, 0.052);
+      const rollTarget = THREE.MathUtils.clamp(lateralSpeedMs * 0.010 - currentSteer * 0.058, -0.092, 0.092);
       smoothPitch = THREE.MathUtils.lerp(smoothPitch, pitchTarget, Math.min(1, dt * 8));
       smoothRoll = THREE.MathUtils.lerp(smoothRoll, rollTarget, Math.min(1, dt * 8));
 
-      // Audio & Persistent Tire Skidmarks during Drifting
+      // Actual Slip-Triggered Drift Smoke, Skidmarks & Tire Audio
+      const isDrifting = driftRes.isDrifting && wheelContactSnapshot[2] && wheelContactSnapshot[3];
       if (isDrifting && presetCfg.tireEffects) {
         if (now - lastScreechSoundAt > 240) {
           racingAudioService.playTireScreech();
           lastScreechSoundAt = now;
         }
-        if (now - lastSkidAt > 45) {
+        if (now - lastSkidAt > 42) {
           lastSkidAt = now;
           const rOff = new THREE.Vector3(0, 0, bl * 0.31).applyQuaternion(myRig.root.quaternion);
           const sideL = rightVec.clone().multiplyScalar(-ax);
@@ -525,16 +727,24 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
         }
       }
 
+      impactShake = Math.max(0, impactShake - dt * 1.45);
+      sparkTimer = Math.max(0, sparkTimer - dt);
+
       racingAudioService.setRainActive(isRain);
       const nightFactor = worldEnv.update(dt, elapsedCycle, isRain, myRig.root.position, wMode);
 
       updateCarRigVisuals(myRig, dt, {
         speedKmh: forwardSpeedMs < -0.5 ? -speedKmh : speedKmh,
         steeringAngle: currentSteer,
-        isBraking: Boolean(wantBack || wantHandbrake),
+        isBraking: Boolean(wantBack || (canDrive && wantHandbrake)),
         isDamaged: isBroken,
         nightFactor,
         isDrifting,
+        isRain,
+        frontDamage,
+        rearDamage,
+        collisionDamage,
+        sparkIntensity: sparkTimer,
         pitchRad: smoothPitch,
         rollRad: smoothRoll,
         wheelOffsetsY: wheelOffsetsTmp,
@@ -555,21 +765,18 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
         onEndpointRef.current(nearEnd);
       }
 
-      // 4-Mode AAA Camera Controller with Speed FOV Boost & Wall Anti-Clip
+      // 4-Mode AAA Camera Controller with Speed FOV, Drift Side-Lag, Shake & Anti-Clip
       const mode = cameraModeRef.current % 4;
-      const targetFov = mode === 2 ? 72 : THREE.MathUtils.clamp(62 + (speedKmh / spec.maxSpeedKmh) * 12, 62, 74);
+      const targetFov = mode === 2 ? 72 : THREE.MathUtils.clamp(62 + (speedKmh / spec.maxSpeedKmh) * 13, 62, 75);
       if (Math.abs(camera.fov - targetFov) > 0.05) {
         camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, Math.min(1, dt * 6));
         camera.updateProjectionMatrix();
       }
-
-      // Hide floating local player nameplate inside cockpit view cleanly
       if (myRig.nameSprite) {
         myRig.nameSprite.visible = mode !== 2 && !isBroken;
       }
 
       if (isBroken) {
-        cockpitWasSet = false;
         repairOrbitAngle += dt * 0.45;
         const radius = 5.2;
         const desiredEye = resolveCameraCollision(
@@ -579,7 +786,7 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
             myRig.root.position.y + 2.1,
             myRig.root.position.z + Math.cos(repairOrbitAngle) * radius,
           ),
-          worldEnv.colliders,
+          worldEnv.colliders.length > 0 && activeWindowColliders.length > 0 ? activeWindowColliders : worldEnv.colliders,
         );
         camPosSmooth.lerp(desiredEye, Math.min(1, dt * 5));
         camLookSmooth.lerp(
@@ -590,55 +797,67 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
         const fwd = forwardVec;
         const velAlign = velVec.lengthSq() > 16 ? velVec.clone().normalize() : fwd;
         if (mode === 2) {
-          // Cockpit Driver View (eye seated inside Blender cabin behind rotating steering wheel!)
-          const driverLocal = new THREE.Vector3(-0.35, spec.id === 'suv' ? 1.32 : 0.96, 0.14);
+          const camY = spec.id === 'suv' ? 1.66 : spec.id === 'amg_gt3' ? 1.28 : 1.32;
+          const camZ = spec.id === 'amg_gt3' ? -0.46 : -0.28;
+          const driverLocal = new THREE.Vector3(-0.38, camY, camZ);
           const eye = driverLocal.applyQuaternion(myRig.root.quaternion).add(myRig.root.position);
-          const lookFwd = new THREE.Vector3(-0.35, spec.id === 'suv' ? 1.24 : 0.90, -18)
+          const lookFwd = new THREE.Vector3(-0.38, spec.id === 'suv' ? 1.56 : 1.18, -22)
             .applyQuaternion(myRig.root.quaternion)
             .add(myRig.root.position);
           camPosSmooth.copy(eye);
           camLookSmooth.copy(lookFwd);
-          cockpitWasSet = true;
         } else if (mode === 3) {
-          // Cinematic Dynamic Low Tracking Angle
-          const sideSweep = Math.sin(elapsedCycle * 0.35) * 4.5;
+          const sideSweep = Math.sin(elapsedCycle * 0.35) * 4.8;
           const rawEye = myRig.root.position
             .clone()
-            .sub(velAlign.clone().multiplyScalar(7.6))
+            .sub(velAlign.clone().multiplyScalar(9.0))
             .add(rightVec.clone().multiplyScalar(sideSweep))
-            .add(new THREE.Vector3(0, 2.2, 0));
-          const safeEye = resolveCameraCollision(myRig.root.position, rawEye, worldEnv.colliders);
-          if (cockpitWasSet) camPosSmooth.copy(safeEye);
-          else camPosSmooth.lerp(safeEye, Math.min(1, dt * 6));
+            .add(new THREE.Vector3(0, 2.6, 0));
+          const safeEye = resolveCameraCollision(
+            myRig.root.position,
+            rawEye,
+            activeWindowColliders.length > 0 ? activeWindowColliders : worldEnv.colliders,
+          );
+          camPosSmooth.lerp(safeEye, Math.min(1, dt * 6));
           camLookSmooth.lerp(
-            myRig.root.position.clone().add(fwd.clone().multiplyScalar(4.5)).add(new THREE.Vector3(0, 0.95, 0)),
+            myRig.root.position.clone().add(fwd.clone().multiplyScalar(4.8)).add(new THREE.Vector3(0, 1.15, 0)),
             Math.min(1, dt * 8),
           );
-          cockpitWasSet = false;
         } else {
-          // 0 = Standard Third-Person Chase | 1 = Close Detail Chase
-          const dist = mode === 1 ? 5.2 : 7.8;
-          const height = mode === 1 ? 1.95 : 2.85;
-          const followDir = fwd.clone().lerp(velAlign, 0.32).normalize();
+          const dist = mode === 1 ? 6.2 : 9.2;
+          const height = mode === 1 ? 2.35 : 3.35;
+          const followDir = fwd.clone().lerp(velAlign, 0.38).normalize();
+          const driftLag = isDrifting ? rightVec.clone().multiplyScalar(THREE.MathUtils.clamp(-lateralSpeedMs * 0.14, -1.2, 1.2)) : new THREE.Vector3();
           const rawEye = myRig.root.position
             .clone()
             .sub(followDir.multiplyScalar(dist))
+            .add(driftLag)
             .add(new THREE.Vector3(0, height, 0));
-          const safeEye = resolveCameraCollision(myRig.root.position, rawEye, worldEnv.colliders);
-          if (cockpitWasSet) camPosSmooth.copy(safeEye);
-          else camPosSmooth.lerp(safeEye, Math.min(1, dt * 9.5));
+          const safeEye = resolveCameraCollision(
+            myRig.root.position,
+            rawEye,
+            activeWindowColliders.length > 0 ? activeWindowColliders : worldEnv.colliders,
+          );
+          camPosSmooth.lerp(safeEye, Math.min(1, dt * 9.5));
           camLookSmooth.lerp(
             myRig.root.position.clone().add(fwd.clone().multiplyScalar(5.5)).add(new THREE.Vector3(0, 1.02, 0)),
             Math.min(1, dt * 11),
           );
-          cockpitWasSet = false;
         }
       }
 
-      camera.position.copy(camPosSmooth);
+      if (impactShake > 0.01) {
+        camera.position.set(
+          camPosSmooth.x + (Math.random() - 0.5) * impactShake,
+          camPosSmooth.y + (Math.random() - 0.5) * impactShake * 0.7,
+          camPosSmooth.z + (Math.random() - 0.5) * impactShake,
+        );
+      } else {
+        camera.position.copy(camPosSmooth);
+      }
       camera.lookAt(camLookSmooth);
 
-      // Synchronized Remote Multiplayer Vehicles (with smooth interpolation & inferred local effects)
+      // Synchronized Remote Multiplayer Vehicles with Velocity Dead-Reckoning & Physical State
       const interested = filterInterestedVehicles(
         { x: myRig.root.position.x, z: myRig.root.position.z },
         remoteListRef.current,
@@ -666,15 +885,22 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
             targetQuat: new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rv.rotY, 0, 'YXZ')),
             telemetry: rv,
             lastRotY: rv.rotY,
-            yawRate: 0,
+            yawRate: rv.yawRate ?? 0,
           };
           remoteRigs.set(rv.playerId, entry);
         }
         const dyaw = Math.abs(rv.rotY - entry.lastRotY);
         entry.lastRotY = rv.rotY;
-        entry.yawRate = THREE.MathUtils.lerp(entry.yawRate, dyaw / Math.max(0.016, dt), Math.min(1, dt * 8));
+        entry.yawRate = rv.yawRate ?? THREE.MathUtils.lerp(entry.yawRate, dyaw / Math.max(0.016, dt), Math.min(1, dt * 8));
         entry.telemetry = rv;
-        entry.targetPos.set(rv.posX, rv.posY, rv.posZ);
+
+        // Dead-reckoning prediction using authoritative synchronized velocity vector (up to 160ms lead)
+        const lagSec = Math.min(0.16, Math.max(0, (Date.now() - rv.updatedAt) / 1000));
+        entry.targetPos.set(
+          rv.posX + (rv.velX ?? 0) * lagSec,
+          rv.posY,
+          rv.posZ + (rv.velZ ?? 0) * lagSec,
+        );
         entry.targetQuat.setFromEuler(new THREE.Euler(0, rv.rotY, 0, 'YXZ'));
 
         entry.rig.root.position.lerp(entry.targetPos, Math.min(1, dt * 13));
@@ -686,7 +912,11 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
           isBraking: rv.isBraking,
           isDamaged: rv.isDamaged,
           nightFactor,
-          isDrifting: rv.speedKmh > 45 && (Math.abs(rv.steeringAngle) > 0.25 || entry.yawRate > 0.9),
+          isDrifting: rv.isDrifting ?? (rv.speedKmh > 45 && (Math.abs(rv.steeringAngle) > 0.25 || entry.yawRate > 0.9)),
+          isRain,
+          frontDamage: rv.frontDamage ?? 0,
+          rearDamage: rv.rearDamage ?? 0,
+          collisionDamage: rv.collisionDamage ?? 0,
           wheelBaseRadius: remoteSpec.wheelRadius,
         });
       }
@@ -705,35 +935,63 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
         wantFwd,
         wantHandbrake,
         isDrifting,
+        driftFactor: Number(driftRes.nextDriftFactor.toFixed(3)),
+        slipAngleRad: Number(driftRes.slipAngleRad.toFixed(3)),
         cameraMode: mode,
         graphicsPreset: effectivePreset,
+        weatherMode: wMode,
         speedKmh: Math.round(speedKmh),
         inContact: wheelContactSnapshot,
         wheelOffsetsY: wheelOffsetsTmp.map((v) => Number(v.toFixed(3))),
+        posX: chassisBody.position.x,
         posZ: chassisBody.position.z,
         posY: chassisBody.position.y,
+        yawRad: Number(eulerTmp.y.toFixed(3)),
+        collisionDamage: Math.round(collisionDamage),
+        frontDamage: Number(frontDamage.toFixed(2)),
+        rearDamage: Number(rearDamage.toFixed(2)),
+        collidersCount: worldEnv.colliders.length,
+        activeCollidersCount: activeStaticColliders.length,
+        wallHitCount,
+        lastWallImpactVel,
+        dynamicPropsCount: dynamicProps.length,
+        dynamicPropsMoved: movedProps,
+        dynamicPropsHitCount,
         frames: Math.round(elapsedCycle * 60),
       };
 
+      const { gear: gearStr, rpmRatio } = computeMultiGearRpm(
+        speedKmh,
+        spec.maxSpeedKmh,
+        Boolean(wantFwd),
+        Boolean(wantBack && forwardSpeedMs <= 0.2),
+      );
       if (now - lastTelemetryPush >= 50) {
         lastTelemetryPush = now;
-        const gearStr = computeGearFromSpeed(speedKmh, wantBack && forwardSpeedMs <= 0.2);
         const gearNum = gearStr === 'R' ? -1 : gearStr === 'N' ? 0 : Number(gearStr);
         onTelemetryRef.current({
           posX: Number(myRig.root.position.x.toFixed(2)),
           posY: Number(myRig.root.position.y.toFixed(2)),
           posZ: Number(myRig.root.position.z.toFixed(2)),
           rotY: Number(eulerTmp.y.toFixed(3)),
+          velX: Number(chassisBody.velocity.x.toFixed(2)),
+          velZ: Number(chassisBody.velocity.z.toFixed(2)),
+          yawRate: Number(yawRate.toFixed(3)),
           speedKmh: Math.round(speedKmh),
           gear: gearNum,
+          rpmRatio: Number(rpmRatio.toFixed(2)),
           steeringAngle: Number(currentSteer.toFixed(3)),
-          isBraking: Boolean(wantBack || wantHandbrake),
+          isBraking: Boolean(wantBack || (canDrive && wantHandbrake)),
+          isDrifting,
+          collisionDamage: Math.round(collisionDamage),
+          frontDamage: Number(frontDamage.toFixed(2)),
+          rearDamage: Number(rearDamage.toFixed(2)),
         });
       }
 
       posTmp.copy(myRig.root.position);
-      const isModalIdle = curPhase === 'question' || curPhase === 'completed';
-      const minIntervalMs = isModalIdle ? 250 : isSoftwareWebGL ? 65 : 0;
+      const isModalIdle = curPhase === 'question' || curPhase === 'breakdown' || curPhase === 'completed';
+      const minIntervalMs = isModalIdle ? 1500 : isSoftwareWebGL ? 220 : 0;
       const shouldRender =
         (typeof document === 'undefined' || !document.hidden || elapsedCycle < 28.2) &&
         (minIntervalMs === 0 || now - lastRenderAt >= minIntervalMs);
@@ -757,6 +1015,7 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
     animId = window.requestAnimationFrame(animate);
 
     return () => {
+      unmounted = true;
       window.cancelAnimationFrame(animId);
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
@@ -785,9 +1044,6 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
       }
     };
   }, [myPlayerId, myName, myCarType, myCarColor, spawnIndex, requestedPreset, touchControlsRef]);
-
-  // Suppress unused variable warning for wheelRestBase if kept clean
-  void 0;
 
   return <div ref={containerRef} className="w-full h-full relative" data-testid="owr-3d-canvas" />;
 };

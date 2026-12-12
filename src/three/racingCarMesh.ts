@@ -1,13 +1,18 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { CAR_SPECS, type RacingCarType } from '../engine/racingEngine';
+import { CAR_SPECS, CAR_WORLD_SCALE, type RacingCarType } from '../engine/racingEngine';
 
 export interface RacingCarRig {
   root: THREE.Group;
   chassisGroup: THREE.Group;
   bodyVisualMount: THREE.Group;
   steeringWheelMesh: THREE.Object3D | null;
+  frontBumperMesh: THREE.Object3D | null;
+  rearBumperMesh: THREE.Object3D | null;
+  hoodMesh: THREE.Object3D | null;
+  glassMaterials: Array<THREE.MeshPhysicalMaterial | THREE.MeshStandardMaterial>;
   wheelPivots: [THREE.Group, THREE.Group, THREE.Group, THREE.Group];
   wheelPivotFL: THREE.Group;
   wheelPivotFR: THREE.Group;
@@ -21,6 +26,10 @@ export interface RacingCarRig {
   driftSmokeParticles: THREE.Points;
   driftSmokePositions: Float32Array;
   driftSmokePhase: number;
+  sprayParticles: THREE.Points;
+  sprayPositions: Float32Array;
+  sparkParticles: THREE.Points;
+  sparkPositions: Float32Array;
   damageBeacons: {
     tire: THREE.Mesh;
     engine: THREE.Mesh;
@@ -33,10 +42,16 @@ export interface RacingCarRig {
 const gltfCache = new Map<string, Promise<GLTF>>();
 const resolvedGltfCache = new Map<string, GLTF>();
 let sharedLoader: GLTFLoader | null = null;
+let sharedDracoLoader: DRACOLoader | null = null;
 
 function getLoader(): GLTFLoader | null {
   if (typeof window === 'undefined' || typeof fetch === 'undefined') return null;
-  if (!sharedLoader) sharedLoader = new GLTFLoader();
+  if (!sharedLoader) {
+    sharedLoader = new GLTFLoader();
+    sharedDracoLoader = new DRACOLoader();
+    sharedDracoLoader.setDecoderPath('/draco/');
+    sharedLoader.setDRACOLoader(sharedDracoLoader);
+  }
   return sharedLoader;
 }
 
@@ -62,13 +77,15 @@ export function loadGlbCached(url: string): Promise<GLTF> | null {
 
 export function preloadRacingGlbModels(): void {
   const urls = [
+    '/models/london_open_world.glb',
     '/models/wheel_performance.glb',
     '/models/car_sports.glb',
     '/models/car_supercar.glb',
     '/models/car_sedan.glb',
     '/models/car_muscle.glb',
     '/models/car_suv.glb',
-    '/models/buildings_pack.glb',
+    '/models/car_polycraft.glb',
+    '/models/car_amg_gt3.glb',
     '/models/props_pack.glb',
   ];
   for (const url of urls) {
@@ -123,8 +140,8 @@ function createNameTagSprite(studentName: string, carColor: string): THREE.Sprit
   tex.colorSpace = THREE.SRGBColorSpace;
   const mat = new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(3.4, 0.85, 1);
-  sprite.position.set(0, 2.25, 0);
+  sprite.scale.set(3.8, 0.95, 1);
+  sprite.position.set(0, 2.75, 0);
   return sprite;
 }
 
@@ -152,19 +169,28 @@ function customizeCarMaterials(
 ): {
   brakeMaterials: THREE.MeshStandardMaterial[];
   headlightMaterials: THREE.MeshStandardMaterial[];
+  glassMaterials: Array<THREE.MeshPhysicalMaterial | THREE.MeshStandardMaterial>;
   steeringWheelMesh: THREE.Object3D | null;
+  frontBumperMesh: THREE.Object3D | null;
+  rearBumperMesh: THREE.Object3D | null;
+  hoodMesh: THREE.Object3D | null;
   clonedMaterials: THREE.Material[];
 } {
   const brakeMaterials: THREE.MeshStandardMaterial[] = [];
   const headlightMaterials: THREE.MeshStandardMaterial[] = [];
+  const glassMaterials: Array<THREE.MeshPhysicalMaterial | THREE.MeshStandardMaterial> = [];
   const clonedMaterials: THREE.Material[] = [];
   let steeringWheelMesh: THREE.Object3D | null = null;
+  let frontBumperMesh: THREE.Object3D | null = null;
+  let rearBumperMesh: THREE.Object3D | null = null;
+  let hoodMesh: THREE.Object3D | null = null;
   const paintColor = new THREE.Color(carColor || CAR_SPECS[carType].defaultColor);
 
   sceneRoot.traverse((child) => {
-    if (child.name === 'Car_Steering_Wheel') {
-      steeringWheelMesh = child;
-    }
+    if (child.name === 'Car_Steering_Wheel') steeringWheelMesh = child;
+    if (child.name === 'Part_Bumper_Front') frontBumperMesh = child;
+    if (child.name === 'Part_Bumper_Rear') rearBumperMesh = child;
+    if (child.name === 'Part_Hood') hoodMesh = child;
     const mesh = child as THREE.Mesh;
     if (!mesh.isMesh) return;
 
@@ -220,6 +246,7 @@ function customizeCarMaterials(
               opacity: 0.42,
               depthWrite: false,
             });
+        glassMaterials.push(gMat);
         clonedMaterials.push(gMat);
         return gMat;
       }
@@ -263,7 +290,16 @@ function customizeCarMaterials(
     mesh.material = Array.isArray(srcMat) ? nextMats : nextMats[0];
   });
 
-  return { brakeMaterials, headlightMaterials, steeringWheelMesh, clonedMaterials };
+  return {
+    brakeMaterials,
+    headlightMaterials,
+    glassMaterials,
+    steeringWheelMesh,
+    frontBumperMesh,
+    rearBumperMesh,
+    hoodMesh,
+    clonedMaterials,
+  };
 }
 
 function customizeWheelInstance(
@@ -391,6 +427,7 @@ export function buildRacingCarRig(
   const root = new THREE.Group();
   const chassisGroup = new THREE.Group();
   const bodyVisualMount = new THREE.Group();
+  bodyVisualMount.scale.setScalar(CAR_WORLD_SCALE);
   chassisGroup.add(bodyVisualMount);
   root.add(chassisGroup);
 
@@ -398,6 +435,7 @@ export function buildRacingCarRig(
   const brakeMaterials: THREE.MeshStandardMaterial[] = [];
   const headlightMaterials: THREE.MeshStandardMaterial[] = [];
   const headlightBeams: THREE.SpotLight[] = [];
+  let hasCustomWheels = false;
 
   // Temporary immediate proxy while Blender .glb finishes async resolution (0ms if cached)
   const proxy = buildImmediateProxyChassis(carType, carColor, usePhysicalShader);
@@ -406,6 +444,10 @@ export function buildRacingCarRig(
   brakeMaterials.push(...proxy.tlMats);
 
   let steeringWheelMesh: THREE.Object3D | null = null;
+  let frontBumperMesh: THREE.Object3D | null = null;
+  let rearBumperMesh: THREE.Object3D | null = null;
+  let hoodMesh: THREE.Object3D | null = null;
+  const glassMaterials: Array<THREE.MeshPhysicalMaterial | THREE.MeshStandardMaterial> = [];
   const rigRef: Partial<RacingCarRig> = {};
 
   const applyCarGltf = (gltf: GLTF) => {
@@ -413,29 +455,63 @@ export function buildRacingCarRig(
     bodyVisualMount.remove(proxy.group);
     proxy.cleanup();
     const cloned = gltf.scene.clone(true);
+    // Extract embedded custom wheels (Wheel_FL/FR/RL/RR) before bodyVisualMount attaches the chassis
+    const wheelNames = ['Wheel_FL', 'Wheel_FR', 'Wheel_RL', 'Wheel_RR'] as const;
+    const foundWheels = wheelNames.map((n) => cloned.getObjectByName(n));
+    if (foundWheels.every(Boolean)) {
+      hasCustomWheels = true;
+      for (let i = 0; i < 4; i += 1) {
+        const w = foundWheels[i]!;
+        const pivot = wheelPivots[i];
+        w.parent?.remove(w);
+        pivot.clear();
+        const wx = w.position.x * CAR_WORLD_SCALE;
+        const wy = w.position.y * CAR_WORLD_SCALE;
+        const wz = w.position.z * CAR_WORLD_SCALE;
+        pivot.position.set(wx, wy, wz);
+        pivot.userData.baseY = wy;
+        w.position.set(0, 0, 0);
+        w.scale.multiplyScalar(CAR_WORLD_SCALE);
+        w.userData.spinDir = 1;
+        w.traverse((child) => {
+          const m = child as THREE.Mesh;
+          if (m.isMesh) {
+            m.castShadow = castShadows;
+            m.receiveShadow = true;
+          }
+        });
+        pivot.add(w);
+        wheelSpinMeshes[i] = w;
+      }
+    }
+
     const {
       brakeMaterials: bMats,
       headlightMaterials: hMats,
+      glassMaterials: gMats,
       steeringWheelMesh: swMesh,
+      frontBumperMesh: fbMesh,
+      rearBumperMesh: rbMesh,
+      hoodMesh: hdMesh,
       clonedMaterials,
     } = customizeCarMaterials(cloned, carType, carColor, usePhysicalShader, castShadows);
     ownedMaterials.push(...clonedMaterials);
     brakeMaterials.length = 0;
     headlightMaterials.length = 0;
+    glassMaterials.length = 0;
     brakeMaterials.push(...bMats);
     headlightMaterials.push(...hMats);
+    glassMaterials.push(...gMats);
     steeringWheelMesh = swMesh;
+    frontBumperMesh = fbMesh;
+    rearBumperMesh = rbMesh;
+    hoodMesh = hdMesh;
     rigRef.steeringWheelMesh = swMesh;
+    rigRef.frontBumperMesh = fbMesh;
+    rigRef.rearBumperMesh = rbMesh;
+    rigRef.hoodMesh = hdMesh;
     bodyVisualMount.add(cloned);
   };
-
-  const carGlbUrl = `/models/car_${carType}.glb`;
-  const cachedCar = resolvedGltfCache.get(carGlbUrl);
-  if (cachedCar) {
-    applyCarGltf(cachedCar);
-  } else {
-    loadGlbCached(carGlbUrl)?.then(applyCarGltf).catch(() => {});
-  }
 
   // Real Night / Rain Dual SpotLight Beams
   if (withSpotLights) {
@@ -480,11 +556,21 @@ export function buildRacingCarRig(
     proxyWheels.push(proxyWheel);
   }
 
+  // Load or synchronously apply cached car GLTF AFTER wheelPivots & wheelSpinMeshes exist
+  const carGlbUrl = `/models/car_${carType}.glb`;
+  const cachedCar = resolvedGltfCache.get(carGlbUrl);
+  if (cachedCar) {
+    applyCarGltf(cachedCar);
+  } else {
+    loadGlbCached(carGlbUrl)?.then(applyCarGltf).catch(() => {});
+  }
+
   const applyWheelGltf = (gltf: GLTF) => {
-    if (disposed) return;
+    if (disposed || hasCustomWheels) return;
     const scaleY = spec.wheelRadius / 0.36;
     const scaleX = spec.wheelWidth / 0.29;
     for (let i = 0; i < 4; i += 1) {
+      if (hasCustomWheels) break;
       const pivot = wheelPivots[i];
       pivot.remove(proxyWheels[i]);
       const inst = gltf.scene.clone(true);
@@ -552,6 +638,46 @@ export function buildRacingCarRig(
   driftSmokeParticles.visible = false;
   root.add(driftSmokeParticles);
 
+  // Rain Tire Water Spray Mist (Behind Rear Wheels during Rain)
+  const sprayCount = 22;
+  const sprayPositions = new Float32Array(sprayCount * 3);
+  for (let i = 0; i < sprayCount; i += 1) {
+    const side = i % 2 === 0 ? -1 : 1;
+    sprayPositions[i * 3] = side * trackHalfX;
+    sprayPositions[i * 3 + 1] = 0.14 + Math.random() * 0.45;
+    sprayPositions[i * 3 + 2] = rearZ + 0.4 + Math.random() * 1.4;
+  }
+  const sprayGeo = new THREE.BufferGeometry();
+  sprayGeo.setAttribute('position', new THREE.BufferAttribute(sprayPositions, 3));
+  const sprayMat = new THREE.PointsMaterial({
+    color: 0xcbd5e1,
+    map: smokeTex ?? undefined,
+    size: 0.65,
+    alphaTest: 0.01,
+    transparent: true,
+    opacity: 0.44,
+    depthWrite: false,
+  });
+  const sprayParticles = new THREE.Points(sprayGeo, sprayMat);
+  sprayParticles.visible = false;
+  root.add(sprayParticles);
+
+  // Collision Metal Impact Sparks
+  const sparkCount = 16;
+  const sparkPositions = new Float32Array(sparkCount * 3);
+  const sparkGeo = new THREE.BufferGeometry();
+  sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPositions, 3));
+  const sparkMat = new THREE.PointsMaterial({
+    color: 0xfdba74,
+    size: 0.16,
+    transparent: true,
+    opacity: 0.92,
+    depthWrite: false,
+  });
+  const sparkParticles = new THREE.Points(sparkGeo, sparkMat);
+  sparkParticles.visible = false;
+  root.add(sparkParticles);
+
   // 3D Repair Bay Diagnostic Target Rings
   const beaconGeo = new THREE.TorusGeometry(0.16, 0.024, 8, 28);
   const beaconMat = new THREE.MeshStandardMaterial({
@@ -583,6 +709,10 @@ export function buildRacingCarRig(
     chassisGroup,
     bodyVisualMount,
     steeringWheelMesh,
+    frontBumperMesh,
+    rearBumperMesh,
+    hoodMesh,
+    glassMaterials,
     wheelPivots: wheelPivots as [THREE.Group, THREE.Group, THREE.Group, THREE.Group],
     wheelPivotFL: wheelPivots[0],
     wheelPivotFR: wheelPivots[1],
@@ -596,6 +726,10 @@ export function buildRacingCarRig(
     driftSmokeParticles,
     driftSmokePositions,
     driftSmokePhase: 0,
+    sprayParticles,
+    sprayPositions,
+    sparkParticles,
+    sparkPositions,
     damageBeacons,
     nameSprite,
     dispose: () => {
@@ -605,6 +739,10 @@ export function buildRacingCarRig(
       smokeMat.dispose();
       driftGeo.dispose();
       driftMat.dispose();
+      sprayGeo.dispose();
+      sprayMat.dispose();
+      sparkGeo.dispose();
+      sparkMat.dispose();
       beaconGeo.dispose();
       beaconMat.dispose();
       for (const m of ownedMaterials) m.dispose();
@@ -624,6 +762,11 @@ export function updateCarRigVisuals(
     isDamaged: boolean;
     nightFactor: number;
     isDrifting?: boolean;
+    isRain?: boolean;
+    frontDamage?: number;
+    rearDamage?: number;
+    collisionDamage?: number;
+    sparkIntensity?: number;
     pitchRad?: number;
     rollRad?: number;
     wheelOffsetsY?: [number, number, number, number];
@@ -644,15 +787,15 @@ export function updateCarRigVisuals(
   const spinDelta = -(speedMetersPerSec * dt) / r;
   for (let i = 0; i < rig.wheelSpinMeshes.length; i += 1) {
     const w = rig.wheelSpinMeshes[i];
-    // Note: Left wheels (i=0, 2) have parent rotated Math.PI around Y, so local +X points right/inward!
-    const dir = i % 2 === 0 ? -1 : 1;
+    const dir = (w.userData?.spinDir as number | undefined) ?? (i % 2 === 0 ? -1 : 1);
     w.rotation.x += spinDelta * dir;
   }
 
   // 3. Independent 4-Wheel Vertical Suspension Travel
   if (params.wheelOffsetsY) {
     for (let i = 0; i < 4; i += 1) {
-      const targetY = r + params.wheelOffsetsY[i];
+      const baseY = (rig.wheelPivots[i].userData.baseY as number | undefined) ?? r;
+      const targetY = baseY + params.wheelOffsetsY[i];
       rig.wheelPivots[i].position.y = THREE.MathUtils.lerp(
         rig.wheelPivots[i].position.y,
         targetY,
@@ -666,12 +809,34 @@ export function updateCarRigVisuals(
   for (const mat of rig.brakeMaterials) {
     mat.emissiveIntensity = THREE.MathUtils.lerp(mat.emissiveIntensity, brakeIntensity, Math.min(1, dt * 15));
   }
-  const hlGlow = 1.2 + params.nightFactor * 3.4;
+  const fDmg = Math.max(0, Math.min(1, params.frontDamage ?? 0));
+  const rDmg = Math.max(0, Math.min(1, params.rearDamage ?? 0));
+  const totalDmg = Math.max(0, Math.min(1, (params.collisionDamage ?? 0) / 100));
+
+  const hlFlicker = fDmg > 0.65 && Math.sin(performance.now() * 0.025) > 0.2 ? 0.3 : 1.0;
+  const hlGlow = (1.2 + params.nightFactor * 3.4) * Math.max(0.35, 1 - fDmg * 0.55) * hlFlicker;
   for (const mat of rig.headlightMaterials) {
     mat.emissiveIntensity = hlGlow;
   }
   for (const beam of rig.headlightBeams) {
-    beam.intensity = params.isDamaged ? 0 : params.nightFactor * 52;
+    beam.intensity = params.isDamaged ? 0 : params.nightFactor * 54 * Math.max(0.25, 1 - fDmg * 0.65) * hlFlicker;
+  }
+
+  // Impact-severity structural bumper, hood & glass scuff deformation (isolated from educational breakdown)
+  if (rig.frontBumperMesh) {
+    rig.frontBumperMesh.position.set(fDmg * 0.02, -fDmg * 0.02, fDmg * 0.075);
+    rig.frontBumperMesh.rotation.set(fDmg * 0.13, 0, fDmg * 0.055);
+  }
+  if (rig.rearBumperMesh) {
+    rig.rearBumperMesh.position.set(-rDmg * 0.02, -rDmg * 0.015, -rDmg * 0.065);
+    rig.rearBumperMesh.rotation.set(-rDmg * 0.11, 0, -rDmg * 0.045);
+  }
+  if (rig.hoodMesh) {
+    rig.hoodMesh.position.set(0, fDmg * 0.045, fDmg * 0.02);
+    rig.hoodMesh.rotation.set(-fDmg * 0.095, 0, fDmg * 0.028);
+  }
+  for (const gMat of rig.glassMaterials) {
+    gMat.roughness = 0.05 + totalDmg * 0.24;
   }
 
   // 5. Breakdown Damage & Dynamic Weight-Transfer Chassis Pitch / Roll
@@ -718,22 +883,55 @@ export function updateCarRigVisuals(
   }
 
   // 7. Rear Tire Drift Smoke
-  if (params.isDrifting && !params.isDamaged && Math.abs(params.speedKmh) > 28) {
+  if (params.isDrifting && !params.isDamaged && Math.abs(params.speedKmh) > 16) {
     rig.driftSmokeParticles.visible = true;
     rig.driftSmokePhase += dt;
     const pos = rig.driftSmokePositions;
     for (let i = 0; i < pos.length / 3; i += 1) {
-      pos[i * 3 + 1] += dt * 1.4;
-      pos[i * 3 + 2] += dt * 2.4;
-      if (pos[i * 3 + 1] > 1.25) {
+      pos[i * 3 + 1] += dt * 1.55;
+      pos[i * 3 + 2] += dt * 2.6;
+      if (pos[i * 3 + 1] > 1.32) {
         const side = i % 2 === 0 ? -1 : 1;
-        pos[i * 3] = side * 0.92 + (Math.random() - 0.5) * 0.25;
-        pos[i * 3 + 1] = 0.12;
-        pos[i * 3 + 2] = 1.38 + Math.random() * 0.35;
+        pos[i * 3] = side * 1.15 + (Math.random() - 0.5) * 0.28;
+        pos[i * 3 + 1] = 0.14;
+        pos[i * 3 + 2] = 1.75 + Math.random() * 0.35;
       }
     }
     rig.driftSmokeParticles.geometry.attributes.position.needsUpdate = true;
   } else {
     rig.driftSmokeParticles.visible = false;
+  }
+
+  // 8. Rain Tire Water Spray Mist
+  if (params.isRain && !params.isDamaged && Math.abs(params.speedKmh) > 22) {
+    rig.sprayParticles.visible = true;
+    const sp = rig.sprayPositions;
+    for (let i = 0; i < sp.length / 3; i += 1) {
+      sp[i * 3 + 1] += dt * 1.2;
+      sp[i * 3 + 2] += dt * (3.2 + Math.abs(params.speedKmh) * 0.03);
+      if (sp[i * 3 + 1] > 0.95 || sp[i * 3 + 2] > 3.6) {
+        const side = i % 2 === 0 ? -1 : 1;
+        sp[i * 3] = side * 1.12 + (Math.random() - 0.5) * 0.22;
+        sp[i * 3 + 1] = 0.12;
+        sp[i * 3 + 2] = 1.82 + Math.random() * 0.3;
+      }
+    }
+    rig.sprayParticles.geometry.attributes.position.needsUpdate = true;
+  } else {
+    rig.sprayParticles.visible = false;
+  }
+
+  // 9. Collision Impact Metallic Sparks
+  if ((params.sparkIntensity ?? 0) > 0.04) {
+    rig.sparkParticles.visible = true;
+    const spk = rig.sparkPositions;
+    for (let i = 0; i < spk.length / 3; i += 1) {
+      spk[i * 3] = (Math.random() - 0.5) * 1.8;
+      spk[i * 3 + 1] = 0.22 + Math.random() * 0.65;
+      spk[i * 3 + 2] = (Math.random() - 0.5) * 3.8;
+    }
+    rig.sparkParticles.geometry.attributes.position.needsUpdate = true;
+  } else {
+    rig.sparkParticles.visible = false;
   }
 }

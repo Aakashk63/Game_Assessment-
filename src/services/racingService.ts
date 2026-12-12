@@ -159,10 +159,18 @@ export const racingService = {
     posY: number;
     posZ: number;
     rotY: number;
+    velX?: number;
+    velZ?: number;
+    yawRate?: number;
     speedKmh: number;
     gear: number;
+    rpmRatio?: number;
     steeringAngle: number;
     isBraking: boolean;
+    isDrifting?: boolean;
+    collisionDamage?: number;
+    frontDamage?: number;
+    rearDamage?: number;
   }): Promise<{ ok: boolean; vehicles: RacingVehicleTelemetry[] }> {
     const res = await fetch(apiUrl('/api/racing/telemetry'), {
       method: 'POST',

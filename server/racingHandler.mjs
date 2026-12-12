@@ -12,10 +12,10 @@ const RACING_STORE_PATH = IS_VERCEL
   : join(__dirname, 'data', 'racing-store.json');
 
 const VALID_ADMIN_PASSCODES = new Set(['ADMIN2026', 'DEMO2026']);
-const VALID_CARS = new Set(['sports', 'supercar', 'muscle', 'suv', 'sedan']);
+const VALID_CARS = new Set(['sports', 'supercar', 'muscle', 'suv', 'sedan', 'polycraft', 'amg_gt3']);
 const VALID_OPTIONS = new Set(['A', 'B', 'C', 'D']);
 
-const ENDPOINT_POS = { x: 240, z: -280, radius: 18 };
+const ENDPOINT_POS = { x: 735, z: 552, radius: 24 };
 const NORMAL_DRIVE_SECONDS = 20;
 const REPAIR_DRIVE_SECONDS = 15;
 const MIN_PLAYERS = 2;
@@ -388,10 +388,10 @@ function validateQuestionPayload(body) {
 
 function getSpawnPosition(slotIdx) {
   const safe = Math.max(0, slotIdx);
-  const col = safe % 4;
-  const row = Math.floor(safe / 4);
-  const xOffsets = [-9, -3, 3, 9];
-  return { x: xOffsets[col], y: 0.95, z: 240 + row * 12, rotY: 0 };
+  const col = safe % 2;
+  const row = Math.floor(safe / 2);
+  const xOffsets = [-502.3, -497.9];
+  return { x: xOffsets[col], y: 1.08, z: -432 + row * 8.6, rotY: Math.PI };
 }
 
 function generateRoomCode(existingRooms) {
@@ -805,7 +805,9 @@ export async function handleRacingRequest(req, res, helpers) {
     const carColor = String(body.carColor || '#2563eb').trim();
     const questionCount = Math.max(1, Math.min(20, Number(body.questionCount || 5) || 5));
     const categoryFilter = String(body.category || 'ALL').trim();
-    const weatherMode = ['clear', 'rain', 'dynamic'].includes(body.weatherMode) ? body.weatherMode : 'dynamic';
+    const weatherMode = ['day', 'sunset', 'night', 'clear', 'rain', 'dynamic'].includes(body.weatherMode)
+      ? body.weatherMode
+      : 'dynamic';
 
     const store = loadStore();
     const roomCode = generateRoomCode(store.rooms);
@@ -1041,7 +1043,7 @@ export async function handleRacingRequest(req, res, helpers) {
     room.categoryFilter = category;
     room.questionSetName = category === 'ALL' ? 'All Active System Design Topics' : category;
     room.questionIds = picked.map((q) => q.id);
-    if (['clear', 'rain', 'dynamic'].includes(body.weatherMode)) {
+    if (['day', 'sunset', 'night', 'clear', 'rain', 'dynamic'].includes(body.weatherMode)) {
       room.weatherMode = body.weatherMode;
     }
     room.updatedAtMs = Date.now();
@@ -1191,10 +1193,18 @@ export async function handleRacingRequest(req, res, helpers) {
       posY: Number(body.posY ?? 0.9),
       posZ: Number(body.posZ ?? 0),
       rotY: Number(body.rotY ?? 0),
-      speedKmh: isDamaged ? 0 : Math.max(0, Math.min(280, Number(body.speedKmh ?? 0))),
+      velX: Number(body.velX ?? 0),
+      velZ: Number(body.velZ ?? 0),
+      yawRate: Number(body.yawRate ?? 0),
+      speedKmh: isDamaged ? 0 : Math.max(0, Math.min(290, Number(body.speedKmh ?? 0))),
       gear: Number(body.gear ?? 1),
+      rpmRatio: Math.max(0, Math.min(1, Number(body.rpmRatio ?? 0.2))),
       steeringAngle: Number(body.steeringAngle ?? 0),
       isBraking: Boolean(body.isBraking),
+      isDrifting: Boolean(body.isDrifting),
+      collisionDamage: Math.max(0, Math.min(100, Number(body.collisionDamage ?? 0))),
+      frontDamage: Math.max(0, Math.min(1, Number(body.frontDamage ?? 0))),
+      rearDamage: Math.max(0, Math.min(1, Number(body.rearDamage ?? 0))),
       isDamaged,
       repairProgress: isDamaged ? 0 : 100,
       updatedAt: Date.now(),
