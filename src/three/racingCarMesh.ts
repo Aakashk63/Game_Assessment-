@@ -437,6 +437,36 @@ export function buildRacingCarRig(
   const headlightBeams: THREE.SpotLight[] = [];
   let hasCustomWheels = false;
 
+  // Grounded Under-Car Contact Shadow Decal (Eliminates any floating illusion on all presets)
+  if (typeof document !== 'undefined') {
+    const sc = document.createElement('canvas');
+    sc.width = 128;
+    sc.height = 256;
+    const sctx = sc.getContext('2d');
+    if (sctx) {
+      const grad = sctx.createRadialGradient(64, 128, 18, 64, 128, 62);
+      grad.addColorStop(0, 'rgba(5, 8, 16, 0.68)');
+      grad.addColorStop(0.55, 'rgba(5, 8, 16, 0.42)');
+      grad.addColorStop(1, 'rgba(5, 8, 16, 0)');
+      sctx.fillStyle = grad;
+      sctx.fillRect(0, 0, 128, 256);
+      const sTex = new THREE.CanvasTexture(sc);
+      const sGeo = new THREE.PlaneGeometry(bw * 1.14, bl * 1.06);
+      const sMat = new THREE.MeshBasicMaterial({
+        map: sTex,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      });
+      const shadowPlane = new THREE.Mesh(sGeo, sMat);
+      shadowPlane.rotation.x = -Math.PI / 2;
+      shadowPlane.position.y = 0.022;
+      root.add(shadowPlane);
+      ownedMaterials.push(sMat);
+    }
+  }
+
   // Temporary immediate proxy while Blender .glb finishes async resolution (0ms if cached)
   const proxy = buildImmediateProxyChassis(carType, carColor, usePhysicalShader);
   bodyVisualMount.add(proxy.group);
@@ -796,7 +826,7 @@ export function updateCarRigVisuals(
   if (params.wheelOffsetsY) {
     for (let i = 0; i < 4; i += 1) {
       const baseY = (rig.wheelPivots[i].userData.baseY as number | undefined) ?? r;
-      const targetY = baseY + Math.min(0, params.wheelOffsetsY[i] * 0.25);
+      const targetY = baseY - 0.015 + Math.min(0, params.wheelOffsetsY[i] * 0.25);
       rig.wheelPivots[i].position.y = THREE.MathUtils.lerp(
         rig.wheelPivots[i].position.y,
         targetY,

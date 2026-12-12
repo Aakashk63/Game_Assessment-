@@ -395,6 +395,9 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
       const outcome = classifyCollisionImpact(impactVel, hitDirDot);
       wallHitCount += 1;
       lastWallImpactVel = Number(impactVel.toFixed(2));
+      // Prevent crashes from flipping the car onto its side/roof (allow yaw spin only)
+      chassisBody.angularVelocity.x *= 0.08;
+      chassisBody.angularVelocity.z *= 0.08;
       if (outcome.damageAdded > 0) {
         lastImpactAt = nowMs;
         collisionDamage = Math.min(100, collisionDamage + outcome.damageAdded);
@@ -642,6 +645,26 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
 
       // Step Rigid-Body Physics World
       physicsWorld.step(1 / 60, dt, isSoftwareWebGL ? 22 : 11);
+
+      // Anti-Flip & Self-Righting Stabilization: keep cars upright on all 4 wheels even after hard crashes
+      chassisBody.angularVelocity.x = THREE.MathUtils.clamp(chassisBody.angularVelocity.x, -0.35, 0.35);
+      chassisBody.angularVelocity.z = THREE.MathUtils.clamp(chassisBody.angularVelocity.z, -0.35, 0.35);
+      const qCur = new THREE.Quaternion(
+        chassisBody.quaternion.x,
+        chassisBody.quaternion.y,
+        chassisBody.quaternion.z,
+        chassisBody.quaternion.w,
+      );
+      const upCur = new THREE.Vector3(0, 1, 0).applyQuaternion(qCur);
+      if (upCur.y < 0.94) {
+        const yawOnly = new THREE.Euler().setFromQuaternion(qCur, 'YXZ');
+        const qUpright = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yawOnly.y, 0, 'YXZ'));
+        const blend = upCur.y < 0.80 ? 0.55 : Math.min(1, dt * 12);
+        qCur.slerp(qUpright, blend);
+        chassisBody.quaternion.set(qCur.x, qCur.y, qCur.z, qCur.w);
+        chassisBody.angularVelocity.x *= 0.2;
+        chassisBody.angularVelocity.z *= 0.2;
+      }
 
       // Wake nearby dynamic props before impact proximity + sync awake movable props to Three.js meshes
       let movedProps = 0;

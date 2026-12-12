@@ -228,6 +228,10 @@ export function buildOpenWorldCity(
   const disposables: Array<{ dispose: () => void }> = [];
   const clonedMaterialsToDispose: THREE.Material[] = [];
   const roadMaterials: THREE.MeshStandardMaterial[] = [];
+  const roadMeshes: THREE.Mesh[] = [];
+  const roadRaycaster = new THREE.Raycaster();
+  const rayOriginTmp = new THREE.Vector3();
+  const rayDownDir = new THREE.Vector3(0, -1, 0);
   const roadMatDefaults = new Map<THREE.MeshStandardMaterial, { roughness: number; metalness: number; env: number }>();
 
   let londonPhysData: LondonPhysicsData | null = resolvedPhysicsData;
@@ -366,6 +370,9 @@ export function buildOpenWorldCity(
           const isWaterObj = WATER_OBJ_NAMES.has(mesh.name);
           const isRoadObj = ROAD_OBJ_NAMES.has(mesh.name);
           mesh.receiveShadow = true;
+          if (isRoadObj) {
+            roadMeshes.push(mesh);
+          }
 
           // Cast shadows cleanly only for vertical structures & landmarks (skipping flat road asphalt/water)
           if (preset.shadows && !isWaterObj && !isRoadObj) {
@@ -430,6 +437,7 @@ export function buildOpenWorldCity(
         });
 
         londonRoot = root;
+        root.updateMatrixWorld(true);
         scene.add(root);
       })
       .catch(() => {});
@@ -628,6 +636,15 @@ export function buildOpenWorldCity(
     dynamicPropVisuals,
     physicsReadyPromise,
     getGroundHeightAt(x: number, z: number): number {
+      if (roadMeshes.length > 0) {
+        rayOriginTmp.set(x, 12, z);
+        roadRaycaster.set(rayOriginTmp, rayDownDir);
+        roadRaycaster.far = 20;
+        const hits = roadRaycaster.intersectObjects(roadMeshes, false);
+        if (hits.length > 0) {
+          return hits[0].point.y;
+        }
+      }
       return sampleLondonGroundHeight(londonPhysData, x, z);
     },
     emitSkidMark(x: number, z: number, rotY: number) {
