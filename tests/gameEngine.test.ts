@@ -1750,3 +1750,52 @@ test('racingEngine drift physics, multi-gear RPM, collision severity & Tokyo dyn
   assert.equal(normalizeWeatherMode('sunset'), 'sunset');
   assert.equal(normalizeWeatherMode('night'), 'night');
 });
+
+test('DOCX upload parsers work for Open World Racing MCQs and Word Puzzle Q&As with strict answer verification', () => {
+  const racingDocx = buildMinimalDocxBufferFromParagraphs([
+    '1. Which layer distributes incoming HTTP traffic across backend servers?',
+    'A) Database',
+    'B) Load Balancer',
+    'C) Cache',
+    'D) CDN',
+    'Answer: B',
+    '2. Which protocol ensures reliable ordered packet delivery?',
+    'A) UDP',
+    'B) ICMP',
+    'C) TCP',
+    'D) ARP',
+    'Correct Answer: C',
+    '3. Question without answer key must be flagged instead of defaulting to A?',
+    'A) Alpha',
+    'B) Beta',
+    'C) Gamma',
+    'D) Delta',
+  ]);
+  const rParsed = parseUploadedRacingFile({
+    fileName: 'racing-set.docx',
+    base64Data: racingDocx.toString('base64'),
+  });
+  assert.equal(rParsed.ok, true);
+  assert.equal(rParsed.validRows.length, 2);
+  assert.equal(rParsed.validRows[0].correctAnswer, 'B');
+  assert.equal(rParsed.validRows[1].correctAnswer, 'C');
+  assert.equal(rParsed.failedRows.length, 1);
+  assert.equal(rParsed.failedRows[0].rowNumber, 3);
+
+  const wpDocx = buildMinimalDocxBufferFromParagraphs([
+    '1. Which internet service translates domain names into IP addresses?',
+    'Answer: DNS',
+    '2. Which mechanism stores hot read data in memory for low latency?',
+    'Solution: CACHING',
+    '3. Which question is missing a solution?',
+  ]);
+  const wpParsed = parseUploadedWordPuzzleFile({
+    fileName: 'word-puzzle-set.docx',
+    base64Data: wpDocx.toString('base64'),
+  });
+  assert.equal(wpParsed.ok, true);
+  assert.equal(wpParsed.validRows.length, 2);
+  assert.equal(wpParsed.validRows[0].answer, 'DNS');
+  assert.equal(wpParsed.validRows[1].answer, 'CACHING');
+  assert.equal(wpParsed.failedRows.length, 1);
+});

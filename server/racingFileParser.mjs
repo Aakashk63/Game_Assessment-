@@ -1,3 +1,4 @@
+import { parseQuestionsFromDocxBuffer } from './docxParser.mjs';
 import {
   normalizeDifficulty,
   normalizePuzzleQuestion,
@@ -141,8 +142,97 @@ export function validateAndTransformRacingRows(rawRows) {
   };
 }
 
+export function parseRacingDocxBuffer(buffer) {
+  let parsed;
+  try {
+    parsed = parseQuestionsFromDocxBuffer(buffer, { allowUnresolved: true });
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to parse .docx file.',
+      validRows: [],
+      failedRows: [],
+      duplicateInFileCount: 0,
+    };
+  }
+
+  const validRows = [];
+  const failedRows = [];
+  const seen = new Set();
+  let duplicateInFileCount = 0;
+
+  for (const q of parsed.questions) {
+    const rowNumber = q.id;
+    const question = normalizePuzzleQuestion(q.question ?? '');
+    const key = parsed.answerKey?.[q.id];
+    const val = parsed.validation?.[q.id];
+    const opts = Array.isArray(q.options) ? q.options : [];
+    const optionA = String(opts[0]?.text ?? '').trim();
+    const optionB = String(opts[1]?.text ?? '').trim();
+    const optionC = String(opts[2]?.text ?? '').trim();
+    const optionD = String(opts[3]?.text ?? '').trim();
+
+    if (question.length < 5) {
+      failedRows.push({ rowNumber, question, error: 'Question must be at least 5 characters.' });
+      continue;
+    }
+    if (!optionA || !optionB || !optionC || !optionD) {
+      failedRows.push({ rowNumber, question, error: 'All four options (A, B, C, D) are required in .docx.' });
+      continue;
+    }
+    if (val?.status !== 'valid' || !key?.letter || !VALID_OPTIONS.has(key.letter)) {
+      failedRows.push({
+        rowNumber,
+        question,
+        error: val?.error || 'Missing or invalid answer key in .docx (never defaulting to A).',
+      });
+      continue;
+    }
+
+    const category = normalizeSystemDesignCategory(q.topic || '', '') || 'Load Balancing';
+    const difficulty = normalizeDifficulty(q.difficulty || 'Medium') || 'Medium';
+    const pts = Number(q.points);
+    const points = Number.isInteger(pts) && pts > 0 && pts <= 1000 && pts !== 100 ? pts : 10;
+
+    const dedupeKey = `${question.toLowerCase()}::${key.letter}`;
+    if (seen.has(dedupeKey)) {
+      duplicateInFileCount += 1;
+      failedRows.push({ rowNumber, question, error: 'Duplicate question inside uploaded .docx.' });
+      continue;
+    }
+    seen.add(dedupeKey);
+
+    validRows.push({
+      question,
+      optionA,
+      optionB,
+      optionC,
+      optionD,
+      correctAnswer: key.letter,
+      category,
+      difficulty,
+      points,
+      isActive: true,
+    });
+  }
+
+  return {
+    ok: true,
+    validRows,
+    failedRows,
+    duplicateInFileCount,
+  };
+}
+
 export function parseUploadedRacingFile({ fileName, base64Data, csvText }) {
   const lower = String(fileName ?? '').toLowerCase();
+  if (lower.endsWith('.docx')) {
+    if (!base64Data) {
+      return { ok: false, error: 'Missing Word (.docx) file bytes.', validRows: [], failedRows: [], duplicateInFileCount: 0 };
+    }
+    return parseRacingDocxBuffer(Buffer.from(base64Data, 'base64'));
+  }
+
   if (lower.endsWith('.xlsx')) {
     if (!base64Data) {
       return { ok: false, error: 'Missing Excel (.xlsx) file bytes.', validRows: [], failedRows: [], duplicateInFileCount: 0 };
@@ -159,7 +249,7 @@ export function parseUploadedRacingFile({ fileName, base64Data, csvText }) {
 
   return {
     ok: false,
-    error: 'Unsupported file format. Please upload a .csv or .xlsx file.',
+    error: 'Unsupported file format. Please upload a .docx, .csv, or .xlsx file.',
     validRows: [],
     failedRows: [],
     duplicateInFileCount: 0,

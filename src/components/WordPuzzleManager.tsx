@@ -229,8 +229,8 @@ export const WordPuzzleManager: React.FC<WordPuzzleManagerProps> = ({ passcode }
     setImportFileName(file.name);
 
     const lower = file.name.toLowerCase();
-    if (!lower.endsWith('.csv') && !lower.endsWith('.xlsx')) {
-      setErrorMsg('Please select a .csv or .xlsx file.');
+    if (!lower.endsWith('.docx') && !lower.endsWith('.csv') && !lower.endsWith('.xlsx')) {
+      setErrorMsg('Please select a .docx, .csv, or .xlsx file.');
       return;
     }
 
@@ -607,7 +607,7 @@ export const WordPuzzleManager: React.FC<WordPuzzleManagerProps> = ({ passcode }
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-black uppercase tracking-wider text-white flex items-center gap-2">
               <FileSpreadsheet size={16} className="text-emerald-400" />
-              Bulk Upload (CSV / Excel)
+              Bulk Upload (.DOCX / CSV / Excel)
             </h3>
             <button
               type="button"
@@ -619,14 +619,13 @@ export const WordPuzzleManager: React.FC<WordPuzzleManagerProps> = ({ passcode }
           </div>
 
           <p className="text-xs text-slate-400">
-            Upload `.csv` or `.xlsx` with columns: <code className="text-indigo-300">question,answer,category,difficulty,points</code>.
-            Rows are validated and previewed before saving, with duplicate prevention built in.
+            Upload a Microsoft Word (<code className="text-amber-300">.docx</code>) file with questions &amp; solutions, or a <code className="text-indigo-300">.csv</code> / <code className="text-indigo-300">.xlsx</code> sheet.
           </p>
 
           <label className="block rounded-2xl border-2 border-dashed border-slate-700 hover:border-indigo-400 bg-slate-950/60 p-5 text-center cursor-pointer transition-colors">
             <input
               type="file"
-              accept=".csv,.xlsx"
+              accept=".docx,.csv,.xlsx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
               onChange={handleFileChange}
               className="hidden"
               data-testid="wp-bulk-file-input"
@@ -639,12 +638,19 @@ export const WordPuzzleManager: React.FC<WordPuzzleManagerProps> = ({ passcode }
               <div className="space-y-1">
                 <Upload className="w-6 h-6 text-indigo-400 mx-auto" />
                 <p className="text-xs font-bold text-white">
-                  {importFileName ? `Selected: ${importFileName}` : 'Choose CSV or Excel (.xlsx) file'}
+                  {importFileName ? `Selected: ${importFileName}` : 'Choose .docx, .csv, or .xlsx file'}
                 </p>
-                <p className="text-[11px] text-slate-400">Click to upload and preview rows before importing</p>
+                <p className="text-[11px] text-slate-400">Click to upload and verify answers before importing</p>
               </div>
             )}
           </label>
+
+          <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-3.5 text-[11px] font-mono text-slate-300 space-y-1">
+            <p className="font-sans font-black uppercase tracking-wider text-amber-400 text-[10px]">Expected .docx Format Example:</p>
+            <p>1. Which service converts domain names into IP addresses?</p>
+            <p className="text-emerald-300">Answer: DNS</p>
+            <p className="text-slate-400">Category: DNS (optional)</p>
+          </div>
 
           {/* Preview Before Confirming Import */}
           {importPreview && (

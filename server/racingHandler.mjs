@@ -1164,6 +1164,103 @@ export async function handleRacingRequest(req, res, helpers) {
     return true;
   }
 
+  // Idempotent Vercel cold-lambda room & session recovery (prevents "session expired" across serverless instances)
+  if (req.method === 'POST' && path === '/api/racing/room/recover') {
+    const body = await readJsonBody(req);
+    const clientRoom = body.room;
+    const clientSess = body.session;
+    const clientVehicle = body.vehicle;
+    const roomCode = String(clientRoom?.roomCode || '').replace(/\D/g, '').slice(0, 6);
+    const playerId = String(body.playerId || clientSess?.playerId || '').trim();
+    if (roomCode.length !== 6 || !playerId) {
+      sendJson(res, 400, { error: 'Valid roomCode and playerId required.' });
+      return true;
+    }
+
+    const store = loadStore();
+    const now = Date.now();
+    if (!store.rooms[roomCode]) {
+      const picked = pickSessionQuestions(store.questions, Number(clientRoom?.questionCount || 5), clientRoom?.categoryFilter || 'ALL');
+      store.rooms[roomCode] = {
+        roomId: clientRoom?.roomId || `owr_${roomCode}_${now}`,
+        roomCode,
+        creatorPlayerId: clientRoom?.creatorPlayerId || playerId,
+        status: clientRoom?.status || 'racing',
+        questionCount: Number(clientRoom?.questionCount || picked.length || 5),
+        questionSetName: clientRoom?.questionSetName || 'All Active System Design Topics',
+        categoryFilter: clientRoom?.categoryFilter || 'ALL',
+        weatherMode: clientRoom?.weatherMode || 'dynamic',
+        questionIds: Array.isArray(clientRoom?.questionIds) && clientRoom.questionIds.length > 0
+          ? clientRoom.questionIds
+          : picked.map((q) => q.id),
+        players: Array.isArray(clientRoom?.players) ? clientRoom.players : [],
+        startedAtMs: clientRoom?.startedAtMs || now,
+        updatedAtMs: now,
+      };
+    }
+
+    const room = store.rooms[roomCode];
+    if (!room.players.some((p) => p.playerId === playerId)) {
+      const cp = Array.isArray(clientRoom?.players) ? clientRoom.players.find((p) => p.playerId === playerId) : null;
+      room.players.push({
+        playerId,
+        studentName: cp?.studentName || clientVehicle?.studentName || 'Driver',
+        carType: VALID_CARS.has(cp?.carType) ? cp.carType : 'sports',
+        carColor: cp?.carColor || '#2563eb',
+        isCreator: Boolean(cp?.isCreator),
+        isReady: true,
+        connected: true,
+        spawnIndex: Number(cp?.spawnIndex ?? room.players.length),
+      });
+    }
+
+    const sessKey = `${roomCode}::${playerId}`;
+    if (!store.sessions[sessKey] && room.status === 'racing') {
+      const assignedIds = Array.isArray(clientSess?.assignedQuestionIds) && clientSess.assignedQuestionIds.length > 0
+        ? clientSess.assignedQuestionIds
+        : room.questionIds;
+      store.sessions[sessKey] = {
+        sessionId: clientSess?.sessionId || `r_sess_${roomCode}_${playerId}`,
+        roomId: room.roomId,
+        roomCode,
+        playerId,
+        assignedQuestionIds: assignedIds,
+        currentQuestionIndex: Math.max(0, Number(clientSess?.currentQuestionIndex || 0)),
+        phase: clientSess?.phase || 'driving',
+        driveDurationSeconds: Number(clientSess?.driveDurationSeconds || NORMAL_DRIVE_SECONDS),
+        driveStartedAtMs: Number(clientSess?.driveStartedAtMs || now),
+        driveDeadlineAtMs: Number(clientSess?.driveDeadlineAtMs || (now + NORMAL_DRIVE_SECONDS * 1000)),
+        score: Math.max(0, Number(clientSess?.score || 0)),
+        correctCount: Math.max(0, Number(clientSess?.correctCount || 0)),
+        wrongAttempts: Math.max(0, Number(clientSess?.wrongAttempts || 0)),
+        repairCount: Math.max(0, Number(clientSess?.repairCount || 0)),
+        totalDrivingSeconds: Math.max(0, Number(clientSess?.totalDrivingSeconds || 0)),
+        finishPosition: clientSess?.finishPosition ?? null,
+        startedAtMs: Number(clientSess?.startedAtMs || now),
+        completedAtMs: clientSess?.completedAtMs ?? null,
+      };
+    }
+
+    if (clientVehicle && typeof clientVehicle.posX === 'number') {
+      store.vehicles[roomCode] = store.vehicles[roomCode] || {};
+      store.vehicles[roomCode][playerId] = {
+        ...clientVehicle,
+        playerId,
+        updatedAt: now,
+      };
+    }
+
+    saveStore(store);
+    sendJson(res, 200, {
+      recovered: true,
+      serverTimeMs: now,
+      room: hydrateRoomForClient(store, room),
+      session: hydrateSessionForStudent(store, store.sessions[sessKey] || null),
+      vehicles: Object.values(store.vehicles[roomCode] || {}),
+    });
+    return true;
+  }
+
   if (req.method === 'POST' && path === '/api/racing/telemetry') {
     const body = await readJsonBody(req);
     const roomCode = String(body.roomCode || '').trim();

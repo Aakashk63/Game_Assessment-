@@ -55,6 +55,7 @@ interface OpenWorldRacing3DProps {
   highQuality?: boolean;
   repairProgress: { tire: boolean; engine: boolean; suspension: boolean };
   remoteVehicles: RacingVehicleTelemetry[];
+  remoteVehiclesRef?: React.MutableRefObject<RacingVehicleTelemetry[]>;
   touchControlsRef: React.MutableRefObject<TouchControlState>;
   onCycleCamera: () => void;
   onTelemetryTick: (t: {
@@ -81,9 +82,13 @@ interface OpenWorldRacing3DProps {
 interface RemoteRigEntry {
   rig: RacingCarRig;
   colliderBody: CANNON.Body | null;
+  simPos: THREE.Vector3;
   targetPos: THREE.Vector3;
   targetQuat: THREE.Quaternion;
   telemetry: RacingVehicleTelemetry;
+  velX: number;
+  velZ: number;
+  lastPacketAtPerf: number;
   lastRotY: number;
   yawRate: number;
 }
@@ -139,6 +144,7 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
   highQuality = true,
   repairProgress,
   remoteVehicles,
+  remoteVehiclesRef: remoteVehiclesPropRef,
   touchControlsRef,
   onCycleCamera,
   onTelemetryTick,
@@ -890,15 +896,17 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
       }
       camera.lookAt(camLookSmooth);
 
-      // Synchronized Remote Multiplayer Vehicles (Nearest 18 in 3D for 50-player performance + Wall/Road Clamp + Physical Car-to-Car Colliders)
+      // Synchronized Remote Multiplayer Vehicles (Nearest 18 in 3D for 50-player performance + Smooth 60fps Velocity Integration + Wall/Road Clamp + Physical Car-to-Car Colliders)
+      const activeRemoteList = remoteVehiclesPropRef ? remoteVehiclesPropRef.current : remoteListRef.current;
       const interested = filterInterestedVehicles(
         { x: myRig.root.position.x, z: myRig.root.position.z },
-        remoteListRef.current,
+        activeRemoteList,
         myPlayerId,
         380,
         18,
       );
       const seenRemote = new Set<string>();
+      const perfNow = performance.now();
       for (const rv of interested) {
         seenRemote.add(rv.playerId);
         const remoteSpec = CAR_SPECS[rv.carType] ?? CAR_SPECS.sports;
@@ -918,23 +926,45 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
           entry = {
             rig,
             colliderBody: null,
+            simPos: new THREE.Vector3(rv.posX, initGroundY, rv.posZ),
             targetPos: new THREE.Vector3(rv.posX, initGroundY, rv.posZ),
             targetQuat: new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rv.rotY, 0, 'YXZ')),
             telemetry: rv,
+            velX: rv.velX ?? 0,
+            velZ: rv.velZ ?? 0,
+            lastPacketAtPerf: perfNow,
             lastRotY: rv.rotY,
             yawRate: rv.yawRate ?? 0,
           };
           remoteRigs.set(rv.playerId, entry);
         }
-        const dyaw = Math.abs(rv.rotY - entry.lastRotY);
-        entry.lastRotY = rv.rotY;
-        entry.yawRate = rv.yawRate ?? THREE.MathUtils.lerp(entry.yawRate, dyaw / Math.max(0.016, dt), Math.min(1, dt * 8));
-        entry.telemetry = rv;
 
-        // Dead-reckoning prediction (capped at 100ms) + AABB wall push-out + exact London road height lock
-        const lagSec = Math.min(0.10, Math.max(0, (Date.now() - rv.updatedAt) / 1000));
-        let predX = rv.posX + (rv.velX ?? 0) * lagSec;
-        let predZ = rv.posZ + (rv.velZ ?? 0) * lagSec;
+        const hasNewPacket =
+          rv.updatedAt !== entry.telemetry.updatedAt ||
+          rv.posX !== entry.telemetry.posX ||
+          rv.posZ !== entry.telemetry.posZ;
+        if (hasNewPacket) {
+          const dyaw = Math.abs(rv.rotY - entry.lastRotY);
+          entry.lastRotY = rv.rotY;
+          entry.yawRate = rv.yawRate ?? THREE.MathUtils.lerp(entry.yawRate, dyaw / Math.max(0.016, dt), Math.min(1, dt * 8));
+          entry.telemetry = rv;
+          entry.velX = rv.velX ?? 0;
+          entry.velZ = rv.velZ ?? 0;
+          entry.lastPacketAtPerf = perfNow;
+          const packetGroundY = worldEnv.getGroundHeightAt(rv.posX, rv.posZ);
+          const packetY = rv.posY > packetGroundY + 0.55 ? rv.posY : packetGroundY;
+          entry.simPos.set(rv.posX, packetY, rv.posZ);
+        }
+
+        // Continuous velocity integration between packets (immune to clock skew; capped at 320ms coast)
+        const sincePacketMs = perfNow - entry.lastPacketAtPerf;
+        if (sincePacketMs < 320 && (Math.abs(entry.velX) > 0.05 || Math.abs(entry.velZ) > 0.05)) {
+          entry.simPos.x += entry.velX * dt;
+          entry.simPos.z += entry.velZ * dt;
+        }
+
+        let predX = entry.simPos.x;
+        let predZ = entry.simPos.z;
         const pad = remoteSpec.chassisSize[0] * 0.42;
         for (const c of worldEnv.colliders) {
           if (c.isRiver) continue;
@@ -950,13 +980,16 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
             else predZ = c.maxZ + pad;
           }
         }
+        entry.simPos.x = predX;
+        entry.simPos.z = predZ;
         const predGroundY = worldEnv.getGroundHeightAt(predX, predZ);
-        const targetY = rv.posY > predGroundY + 0.55 ? rv.posY : predGroundY;
-        entry.targetPos.set(predX, targetY, predZ);
-        entry.targetQuat.setFromEuler(new THREE.Euler(0, rv.rotY, 0, 'YXZ'));
+        const targetY = entry.telemetry.posY > predGroundY + 0.55 ? entry.telemetry.posY : predGroundY;
+        entry.simPos.y = targetY;
+        entry.targetPos.copy(entry.simPos);
+        entry.targetQuat.setFromEuler(new THREE.Euler(0, entry.telemetry.rotY, 0, 'YXZ'));
 
-        entry.rig.root.position.lerp(entry.targetPos, Math.min(1, dt * 13));
-        entry.rig.root.quaternion.slerp(entry.targetQuat, Math.min(1, dt * 13));
+        entry.rig.root.position.lerp(entry.targetPos, Math.min(1, dt * 11));
+        entry.rig.root.quaternion.slerp(entry.targetQuat, Math.min(1, dt * 12));
 
         // Maintain physical Cannon kinematic body when opponent is within 95m so cars collide instead of overlapping
         const distSqToMe =

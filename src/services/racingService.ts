@@ -152,6 +152,20 @@ export const racingService = {
     return parseJsonOrThrow(res);
   },
 
+  async recoverRoom(params: {
+    playerId: string;
+    room: RacingRoomState;
+    session: RacingSessionState | null;
+    vehicle?: RacingVehicleTelemetry;
+  }): Promise<RacingStateResponse> {
+    const res = await fetch(apiUrl('/api/racing/room/recover'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    return parseJsonOrThrow(res);
+  },
+
   async sendTelemetry(params: {
     roomCode: string;
     playerId: string;

@@ -232,6 +232,7 @@ export function buildOpenWorldCity(
   const roadRaycaster = new THREE.Raycaster();
   const rayOriginTmp = new THREE.Vector3();
   const rayDownDir = new THREE.Vector3(0, -1, 0);
+  const groundHeightCache = new Map<string, number>();
   const roadMatDefaults = new Map<THREE.MeshStandardMaterial, { roughness: number; metalness: number; env: number }>();
 
   let londonPhysData: LondonPhysicsData | null = resolvedPhysicsData;
@@ -438,6 +439,7 @@ export function buildOpenWorldCity(
 
         londonRoot = root;
         root.updateMatrixWorld(true);
+        groundHeightCache.clear();
         scene.add(root);
       })
       .catch(() => {});
@@ -637,13 +639,18 @@ export function buildOpenWorldCity(
     physicsReadyPromise,
     getGroundHeightAt(x: number, z: number): number {
       if (roadMeshes.length > 0) {
+        const key = `${Math.round(x * 2)}_${Math.round(z * 2)}`;
+        const cached = groundHeightCache.get(key);
+        if (cached !== undefined) return cached;
+
         rayOriginTmp.set(x, 12, z);
         roadRaycaster.set(rayOriginTmp, rayDownDir);
         roadRaycaster.far = 20;
         const hits = roadRaycaster.intersectObjects(roadMeshes, false);
-        if (hits.length > 0) {
-          return hits[0].point.y;
-        }
+        const y = hits.length > 0 ? hits[0].point.y : sampleLondonGroundHeight(londonPhysData, x, z);
+        if (groundHeightCache.size > 12000) groundHeightCache.clear();
+        groundHeightCache.set(key, y);
+        return y;
       }
       return sampleLondonGroundHeight(londonPhysData, x, z);
     },

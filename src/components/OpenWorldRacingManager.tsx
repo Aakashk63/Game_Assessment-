@@ -215,8 +215,8 @@ export const OpenWorldRacingManager: React.FC<OpenWorldRacingManagerProps> = ({ 
     setImportFileName(file.name);
 
     const lower = file.name.toLowerCase();
-    if (!lower.endsWith('.csv') && !lower.endsWith('.xlsx')) {
-      setErrorMsg('Please upload a .csv or .xlsx file.');
+    if (!lower.endsWith('.docx') && !lower.endsWith('.csv') && !lower.endsWith('.xlsx')) {
+      setErrorMsg('Please upload a .docx, .csv, or .xlsx file.');
       return;
     }
 
@@ -232,7 +232,7 @@ export const OpenWorldRacingManager: React.FC<OpenWorldRacingManagerProps> = ({ 
         setImportPreview(preview);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to parse CSV/Excel file.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to parse uploaded file.');
     } finally {
       setParsingFile(false);
     }
@@ -472,7 +472,7 @@ export const OpenWorldRacingManager: React.FC<OpenWorldRacingManagerProps> = ({ 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-black uppercase tracking-wider text-white flex items-center gap-2">
               <FileSpreadsheet size={16} className="text-emerald-400" />
-              Bulk Upload (CSV / Excel)
+              Bulk Upload (.DOCX / CSV / Excel)
             </h3>
             <button
               type="button"
@@ -484,11 +484,11 @@ export const OpenWorldRacingManager: React.FC<OpenWorldRacingManagerProps> = ({ 
           </div>
 
           <p className="text-xs text-slate-400">
-            Required columns: <code className="text-cyan-300">question,option_a,option_b,option_c,option_d,correct_answer,category,difficulty,points</code>.
+            Upload a Microsoft Word (<code className="text-amber-300">.docx</code>) file with MCQ questions &amp; answer keys, or a <code className="text-cyan-300">.csv</code> / <code className="text-cyan-300">.xlsx</code> sheet.
           </p>
 
           <label className="block rounded-2xl border-2 border-dashed border-slate-700 hover:border-cyan-400 bg-slate-950/60 p-6 text-center cursor-pointer">
-            <input type="file" accept=".csv,.xlsx" onChange={handleFileChange} className="hidden" data-testid="owr-bulk-file-input" />
+            <input type="file" accept=".docx,.csv,.xlsx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={handleFileChange} className="hidden" data-testid="owr-bulk-file-input" />
             {parsingFile ? (
               <div className="flex items-center justify-center gap-2 text-xs font-bold text-cyan-300">
                 <Loader2 size={16} className="animate-spin" /> Validating {importFileName}...
@@ -497,12 +497,19 @@ export const OpenWorldRacingManager: React.FC<OpenWorldRacingManagerProps> = ({ 
               <div className="space-y-1">
                 <Upload className="w-6 h-6 text-cyan-400 mx-auto" />
                 <p className="text-xs font-bold text-white">
-                  {importFileName ? `Selected: ${importFileName}` : 'Choose CSV or Excel (.xlsx) file'}
+                  {importFileName ? `Selected: ${importFileName}` : 'Choose .docx, .csv, or .xlsx file'}
                 </p>
-                <p className="text-[11px] text-slate-400">Rows are validated and previewed before importing</p>
+                <p className="text-[11px] text-slate-400">Answers are verified strictly against your document before importing</p>
               </div>
             )}
           </label>
+
+          <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-3.5 text-[11px] font-mono text-slate-300 space-y-1">
+            <p className="font-sans font-black uppercase tracking-wider text-amber-400 text-[10px]">Expected .docx Format Example:</p>
+            <p>1. Which component distributes incoming network traffic across multiple servers?</p>
+            <p>A) Database &nbsp; B) Load Balancer &nbsp; C) CDN &nbsp; D) API</p>
+            <p className="text-emerald-300">Answer: B</p>
+          </div>
 
           {importPreview && (
             <div className="rounded-xl bg-slate-950 border border-slate-800 p-4 space-y-3" data-testid="owr-import-preview">

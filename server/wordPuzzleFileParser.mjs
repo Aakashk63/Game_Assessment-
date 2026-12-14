@@ -1,4 +1,5 @@
 import { inflateRawSync } from 'node:zlib';
+import { extractDocxDocumentXml, extractParagraphLinesFromXml } from './docxParser.mjs';
 
 export const SYSTEM_DESIGN_CATEGORIES = [
   'Functional Requirements and Non-Functional Requirements',
@@ -355,8 +356,144 @@ export function validateAndTransformWordPuzzleRows(rawRows) {
   };
 }
 
+export function parseWordPuzzleDocxBuffer(buffer) {
+  let lines;
+  try {
+    const xml = extractDocxDocumentXml(buffer);
+    lines = extractParagraphLinesFromXml(xml);
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to read .docx document.',
+      validRows: [],
+      failedRows: [],
+      duplicateInFileCount: 0,
+    };
+  }
+
+  const blocks = [];
+  const keySectionMap = new Map();
+  let inKeySection = false;
+  let current = null;
+
+  const flush = () => {
+    if (!current) return;
+    if (current.question.trim()) blocks.push(current);
+    current = null;
+  };
+
+  for (const rawLine of lines) {
+    const line = String(rawLine ?? '').trim();
+    if (!line) continue;
+
+    if (/^(?:answer\s*keys?|solutions?|answers?\s*list)\s*:?$/i.test(line)) {
+      flush();
+      inKeySection = true;
+      continue;
+    }
+
+    if (inKeySection) {
+      const km = line.match(/^(?:q(?:uestion)?\s*)?(\d+)\s*[\).:\-]\s*(.+)$/i);
+      if (km) {
+        keySectionMap.set(Number(km[1]), km[2].trim());
+      }
+      continue;
+    }
+
+    const ansMatch = line.match(/^(?:correct\s*answer|answer\s*key|answer|solution|ans)\s*[:\-]\s*(.+)$/i);
+    if (ansMatch && current) {
+      current.answer = ansMatch[1].trim();
+      continue;
+    }
+
+    const catMatch = line.match(/^(?:category|topic)\s*[:\-]\s*(.+)$/i);
+    if (catMatch && current) {
+      current.category = catMatch[1].trim();
+      continue;
+    }
+
+    const diffMatch = line.match(/^difficulty\s*[:\-]\s*(.+)$/i);
+    if (diffMatch && current) {
+      current.difficulty = diffMatch[1].trim();
+      continue;
+    }
+
+    const ptsMatch = line.match(/^points?\s*[:\-]\s*(\d+)$/i);
+    if (ptsMatch && current) {
+      current.points = ptsMatch[1].trim();
+      continue;
+    }
+
+    const qStart = line.match(/^(?:question\s*#?\s*\d+|q\s*\d+|\d+\s*[\).:\-])\s*(.+)$/i);
+    if (qStart) {
+      flush();
+      const numMatch = line.match(/^(?:question\s*#?\s*|q\s*)?(\d+)/i);
+      current = {
+        sourceNumber: numMatch ? Number(numMatch[1]) : blocks.length + 1,
+        question: qStart[1].trim(),
+        answer: '',
+        category: '',
+        difficulty: 'Medium',
+        points: '10',
+      };
+      continue;
+    }
+
+    if (!current) {
+      current = {
+        sourceNumber: blocks.length + 1,
+        question: line,
+        answer: '',
+        category: '',
+        difficulty: 'Medium',
+        points: '10',
+      };
+    } else if (!current.answer) {
+      current.question = `${current.question} ${line}`.trim();
+    } else {
+      flush();
+      current = {
+        sourceNumber: blocks.length + 1,
+        question: line,
+        answer: '',
+        category: '',
+        difficulty: 'Medium',
+        points: '10',
+      };
+    }
+  }
+  flush();
+
+  if (blocks.length === 0) {
+    return {
+      ok: false,
+      error: 'No questions found in .docx. Use format: "1. Question text" followed by "Answer: LOAD BALANCING".',
+      validRows: [],
+      failedRows: [],
+      duplicateInFileCount: 0,
+    };
+  }
+
+  const rows = [['question', 'answer', 'category', 'difficulty', 'points']];
+  for (let i = 0; i < blocks.length; i += 1) {
+    const b = blocks[i];
+    const resolvedAns = b.answer || keySectionMap.get(b.sourceNumber) || keySectionMap.get(i + 1) || '';
+    const autoCat = b.category || normalizeSystemDesignCategory('', b.question) || 'Load Balancing';
+    rows.push([b.question, resolvedAns, autoCat, b.difficulty || 'Medium', b.points || '10']);
+  }
+
+  return validateAndTransformWordPuzzleRows(rows);
+}
+
 export function parseUploadedWordPuzzleFile({ fileName, base64Data, csvText }) {
   const lower = String(fileName ?? '').toLowerCase();
+  if (lower.endsWith('.docx')) {
+    if (!base64Data) {
+      return { ok: false, error: 'Missing Word (.docx) file bytes.', validRows: [], failedRows: [], duplicateInFileCount: 0 };
+    }
+    return parseWordPuzzleDocxBuffer(Buffer.from(base64Data, 'base64'));
+  }
+
   if (lower.endsWith('.xlsx')) {
     if (!base64Data) {
       return { ok: false, error: 'Missing Excel file bytes.', validRows: [], failedRows: [], duplicateInFileCount: 0 };
@@ -374,7 +511,7 @@ export function parseUploadedWordPuzzleFile({ fileName, base64Data, csvText }) {
 
   return {
     ok: false,
-    error: 'Unsupported file format. Please upload a .csv or .xlsx file.',
+    error: 'Unsupported file format. Please upload a .docx, .csv, or .xlsx file.',
     validRows: [],
     failedRows: [],
     duplicateInFileCount: 0,

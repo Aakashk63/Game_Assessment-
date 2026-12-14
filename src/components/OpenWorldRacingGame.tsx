@@ -122,6 +122,13 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
   const completingEndpointRef = useRef(false);
   const realtimeRef = useRef<ReturnType<typeof racingService.subscribeRealtimeRoom> | null>(null);
   const lastHttpTelemetryAtRef = useRef<number>(0);
+  const liveVehiclesMapRef = useRef<Record<string, RacingVehicleTelemetry>>({});
+  const remoteListRef = useRef<RacingVehicleTelemetry[]>([]);
+  const lastUiSyncAtRef = useRef<number>(0);
+  const roomRef = useRef(room);
+  const sessionRef = useRef(raceSession);
+  roomRef.current = room;
+  sessionRef.current = raceSession;
 
   const myPlayer = useMemo(
     () => room.players.find((p) => p.playerId === playerSession.playerId),
@@ -135,9 +142,43 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
   const effectivePhase =
     activePhase === 'breakdown' && inRepairBay ? 'repair' : activePhase;
 
+  const recoverOnLambda = useCallback(async () => {
+    try {
+      const rec = await racingService.recoverRoom({
+        playerId: playerSession.playerId,
+        room: roomRef.current,
+        session: sessionRef.current,
+        vehicle: myTelemetryRef.current,
+      });
+      if (rec.room) setRoom(rec.room);
+      if (rec.session) setRaceSession(rec.session);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [playerSession.playerId]);
+
+  const withSessionRecovery = useCallback(
+    async <T,>(op: () => Promise<T>): Promise<T> => {
+      try {
+        return await op();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (/not found|expired/i.test(msg)) {
+          const ok = await recoverOnLambda();
+          if (ok) return op();
+        }
+        throw err;
+      }
+    },
+    [recoverOnLambda],
+  );
+
   const syncFromServer = useCallback(async () => {
     try {
-      const res = await racingService.getRoomState(room.roomCode, playerSession.playerId);
+      const res = await withSessionRecovery(() =>
+        racingService.getRoomState(room.roomCode, playerSession.playerId),
+      );
       if (res.serverTimeMs) {
         serverOffsetMsRef.current = res.serverTimeMs - Date.now();
       }
@@ -145,30 +186,39 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
       if (res.session) {
         setRaceSession(res.session);
       }
-      setVehiclesMap((prev) => {
-        const next = { ...prev };
-        for (const v of res.vehicles ?? []) {
-          if (v.playerId !== playerSession.playerId) {
-            const existing = next[v.playerId];
-            if (!existing || v.updatedAt >= existing.updatedAt) {
-              next[v.playerId] = v;
-            }
+      let changed = false;
+      const map = liveVehiclesMapRef.current;
+      for (const v of res.vehicles ?? []) {
+        if (v.playerId !== playerSession.playerId) {
+          const existing = map[v.playerId];
+          if (!existing || v.updatedAt >= existing.updatedAt) {
+            map[v.playerId] = v;
+            changed = true;
           }
         }
-        return next;
-      });
+      }
+      if (changed) {
+        remoteListRef.current = Object.values(map);
+        setVehiclesMap({ ...map });
+      }
     } catch {
       // ignore transient reconnect hiccup
     }
-  }, [room.roomCode, playerSession.playerId]);
+  }, [room.roomCode, playerSession.playerId, withSessionRecovery]);
 
-  // Initial sync + Realtime channel + fallback telemetry/state polling
+  // Initial sync + Realtime channel + fallback telemetry/state polling (Zero 20Hz React re-renders)
   useEffect(() => {
     void syncFromServer();
 
     const sub = racingService.subscribeRealtimeRoom(room.roomCode, playerSession.playerId, {
       onTelemetry: (t) => {
-        setVehiclesMap((prev) => ({ ...prev, [t.playerId]: t }));
+        liveVehiclesMapRef.current[t.playerId] = t;
+        remoteListRef.current = Object.values(liveVehiclesMapRef.current);
+        const now = Date.now();
+        if (now - lastUiSyncAtRef.current >= 450) {
+          lastUiSyncAtRef.current = now;
+          setVehiclesMap({ ...liveVehiclesMapRef.current });
+        }
       },
       onRoomEvent: () => {
         void syncFromServer();
@@ -178,7 +228,7 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
 
     const statePoll = window.setInterval(() => {
       void syncFromServer();
-    }, 1500);
+    }, 1800);
 
     return () => {
       sub.unsubscribe();
@@ -203,8 +253,9 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
 
       if (remMs <= 0 && !phaseAdvancingRef.current) {
         phaseAdvancingRef.current = true;
-        racingService
-          .advancePhase({ roomCode: room.roomCode, playerId: playerSession.playerId })
+        withSessionRecovery(() =>
+          racingService.advancePhase({ roomCode: room.roomCode, playerId: playerSession.playerId }),
+        )
           .then((res) => {
             setRoom(res.room);
             setRaceSession(res.session);
@@ -252,12 +303,14 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
 
     completingEndpointRef.current = true;
     try {
-      const res = await racingService.completeEndpoint({
-        roomCode: room.roomCode,
-        playerId: playerSession.playerId,
-        posX: myTelemetryRef.current.posX,
-        posZ: myTelemetryRef.current.posZ,
-      });
+      const res = await withSessionRecovery(() =>
+        racingService.completeEndpoint({
+          roomCode: room.roomCode,
+          playerId: playerSession.playerId,
+          posX: myTelemetryRef.current.posX,
+          posZ: myTelemetryRef.current.posZ,
+        }),
+      );
       setRoom(res.room);
       setRaceSession(res.session);
       setEndpointBanner(null);
@@ -459,8 +512,8 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
       ctx.arc(ex, ez, 4.5, 0, Math.PI * 2);
       ctx.fill();
 
-      // Remote vehicles
-      for (const rv of Object.values(vehiclesMap)) {
+      // Remote vehicles (read directly from high-frequency ref without React re-render lag)
+      for (const rv of Object.values(liveVehiclesMapRef.current)) {
         if (rv.playerId === playerSession.playerId) continue;
         const rx = mapToPx(rv.posX);
         const rz = mapToPx(rv.posZ);
@@ -494,7 +547,7 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [vehiclesMap, playerSession.playerId]);
+  }, [playerSession.playerId]);
 
   const handleAnswerSelect = async (letter: RacingOptionLetter) => {
     if (!raceSession?.currentQuestion || submittingAnswer) return;
@@ -503,12 +556,14 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
     setQuestionFeedback(null);
 
     try {
-      const res = await racingService.submitAnswer({
-        roomCode: room.roomCode,
-        playerId: playerSession.playerId,
-        questionId: raceSession.currentQuestion.id,
-        selectedOption: letter,
-      });
+      const res = await withSessionRecovery(() =>
+        racingService.submitAnswer({
+          roomCode: room.roomCode,
+          playerId: playerSession.playerId,
+          questionId: raceSession.currentQuestion!.id,
+          selectedOption: letter,
+        }),
+      );
 
       if (res.isCorrect) {
         racingAudioService.playCorrect();
@@ -566,10 +621,12 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
     setSubmittingRepair(true);
     try {
       racingAudioService.playIgnition();
-      const res = await racingService.completeRepair({
-        roomCode: room.roomCode,
-        playerId: playerSession.playerId,
-      });
+      const res = await withSessionRecovery(() =>
+        racingService.completeRepair({
+          roomCode: room.roomCode,
+          playerId: playerSession.playerId,
+        }),
+      );
       setInRepairBay(false);
       setRoom(res.room);
       setRaceSession(res.session);
@@ -609,6 +666,7 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
           suspension: repairSteps.suspension,
         }}
         remoteVehicles={remoteList}
+        remoteVehiclesRef={remoteListRef}
         touchControlsRef={touchControlsRef}
         onCycleCamera={() => setCameraMode((c) => (c + 1) % 4)}
         onTelemetryTick={handleTelemetryTick}
