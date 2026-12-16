@@ -33,6 +33,11 @@ import {
   type LondonPhysicsData,
 } from '../three/racingWorldBuilder';
 import { racingAudioService } from '../services/racingAudioService';
+import {
+  AdaptiveGraphicsGovernor,
+  detectDeviceAndBenchmark,
+  type PerfSnapshot,
+} from '../engine/racingPerformance';
 
 export interface TouchControlState {
   throttle: boolean;
@@ -52,12 +57,15 @@ interface OpenWorldRacing3DProps {
   cameraMode: number;
   weatherMode: RacingWeatherMode;
   graphicsPreset?: RacingGraphicsPreset;
+  autoQuality?: boolean;
   highQuality?: boolean;
   repairProgress: { tire: boolean; engine: boolean; suspension: boolean };
   remoteVehicles: RacingVehicleTelemetry[];
   remoteVehiclesRef?: React.MutableRefObject<RacingVehicleTelemetry[]>;
   touchControlsRef: React.MutableRefObject<TouchControlState>;
   onCycleCamera: () => void;
+  onDetectedPreset?: (preset: RacingGraphicsPreset) => void;
+  onPerfTick?: (snap: PerfSnapshot) => void;
   onTelemetryTick: (t: {
     posX: number;
     posY: number;
@@ -141,12 +149,15 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
   cameraMode,
   weatherMode,
   graphicsPreset = 'high',
+  autoQuality = true,
   highQuality = true,
   repairProgress,
   remoteVehicles,
   remoteVehiclesRef: remoteVehiclesPropRef,
   touchControlsRef,
   onCycleCamera,
+  onDetectedPreset,
+  onPerfTick,
   onTelemetryTick,
   onNearEndpointChange,
 }) => {
@@ -159,6 +170,8 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
   const onCycleCamRef = useRef(onCycleCamera);
   const onTelemetryRef = useRef(onTelemetryTick);
   const onEndpointRef = useRef(onNearEndpointChange);
+  const onPerfTickRef = useRef(onPerfTick);
+  const onDetectedPresetRef = useRef(onDetectedPreset);
 
   phaseRef.current = phase;
   cameraModeRef.current = cameraMode;
@@ -168,9 +181,12 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
   onCycleCamRef.current = onCycleCamera;
   onTelemetryRef.current = onTelemetryTick;
   onEndpointRef.current = onNearEndpointChange;
+  onPerfTickRef.current = onPerfTick;
+  onDetectedPresetRef.current = onDetectedPreset;
 
   const requestedPreset: RacingGraphicsPreset =
     graphicsPreset ?? (highQuality ? 'high' : 'low');
+  const applyQualityInPlaceRef = useRef<((p: RacingGraphicsPreset, manual: boolean) => void) | null>(null);
   const savedPoseRef = useRef<{
     x: number;
     y: number;
@@ -190,26 +206,46 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
     const spec = CAR_SPECS[myCarType] ?? CAR_SPECS.sports;
     const spawn = getRacingSpawnTransform(spawnIndex);
 
-    // 1. Hardware-Adaptive AAA WebGL Renderer (Filmic ToneMapping + Soft Shadows)
-    const rawCfg = GRAPHICS_PRESETS[requestedPreset] ?? GRAPHICS_PRESETS.high;
+    // 1. Hardware-Adaptive AAA WebGL Renderer + Launch Micro-Benchmark
+    const rawCfg = GRAPHICS_PRESETS[requestedPreset] ?? GRAPHICS_PRESETS.medium;
     const renderer = new THREE.WebGLRenderer({
       antialias: rawCfg.antialias,
       powerPreference: 'high-performance',
     });
     const glCtx = renderer.getContext();
-    const dbgExt = glCtx.getExtension('WEBGL_debug_renderer_info');
-    const rendererStr = dbgExt ? String(glCtx.getParameter(dbgExt.UNMASKED_RENDERER_WEBGL) || '') : '';
-    const isSoftwareWebGL = /swiftshader|llvmpipe|software|basic render/i.test(rendererStr);
+    const deviceCap = detectDeviceAndBenchmark(glCtx);
+    const isSoftwareWebGL = deviceCap.isSoftwareWebGL;
 
-    const effectivePreset: RacingGraphicsPreset =
-      isSoftwareWebGL && (requestedPreset === 'high' || requestedPreset === 'ultra')
+    const initialPreset: RacingGraphicsPreset = autoQuality
+      ? deviceCap.recommendedPreset
+      : isSoftwareWebGL && (requestedPreset === 'high' || requestedPreset === 'ultra')
         ? 'medium'
         : requestedPreset;
-    const presetCfg = GRAPHICS_PRESETS[effectivePreset];
-    const enableShadows = presetCfg.shadows && !isSoftwareWebGL;
+    const governor = new AdaptiveGraphicsGovernor(initialPreset, deviceCap.recommendedResolutionScale);
+    if (autoQuality) {
+      onDetectedPresetRef.current?.(initialPreset);
+    }
+
+    let effectivePreset: RacingGraphicsPreset = governor.preset;
+    let presetCfg = GRAPHICS_PRESETS[effectivePreset];
+    let enableShadows = presetCfg.shadows && !isSoftwareWebGL;
+
+    const applyResolutionAndQuality = (nextPreset: RacingGraphicsPreset, resScale: number) => {
+      effectivePreset = nextPreset;
+      presetCfg = GRAPHICS_PRESETS[nextPreset];
+      enableShadows = presetCfg.shadows && !isSoftwareWebGL;
+      const baseDpr = isSoftwareWebGL ? 0.65 : Math.min(window.devicePixelRatio || 1, presetCfg.pixelRatioMax);
+      renderer.setPixelRatio(Math.max(0.5, baseDpr * resScale));
+      renderer.shadowMap.enabled = enableShadows;
+      camera.far = isSoftwareWebGL ? Math.min(360, presetCfg.maxDrawDist) : presetCfg.maxDrawDist;
+      camera.updateProjectionMatrix();
+      worldEnv.applyQualitySettings(nextPreset, enableShadows);
+    };
 
     renderer.setPixelRatio(
-      isSoftwareWebGL ? 0.55 : Math.min(window.devicePixelRatio || 1, presetCfg.pixelRatioMax),
+      isSoftwareWebGL
+        ? 0.55
+        : Math.max(0.5, Math.min(window.devicePixelRatio || 1, presetCfg.pixelRatioMax) * governor.resolutionScale),
     );
     renderer.setSize(container.clientWidth || 800, container.clientHeight || 600);
     renderer.shadowMap.enabled = enableShadows;
@@ -228,11 +264,18 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
       isSoftwareWebGL ? Math.min(360, presetCfg.maxDrawDist) : presetCfg.maxDrawDist,
     );
 
-    // 2. Build Photorealistic Tokyo City Environment
+    // 2. Build Open-World London Environment (LOD + Frustum Culling + Instanced Props)
     const worldEnv = buildOpenWorldCity(scene, {
       renderer,
       graphicsPreset: enableShadows ? effectivePreset : (effectivePreset === 'low' ? 'low' : 'medium'),
     });
+
+    applyQualityInPlaceRef.current = (nextPreset: RacingGraphicsPreset, manual: boolean) => {
+      if (manual) {
+        governor.setManualPreset(nextPreset);
+      }
+      applyResolutionAndQuality(governor.preset, governor.resolutionScale);
+    };
 
     // 3. Build Detailed Blender Hero Vehicle Rig
     const myRig = buildRacingCarRig(
@@ -401,9 +444,10 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
       const outcome = classifyCollisionImpact(impactVel, hitDirDot);
       wallHitCount += 1;
       lastWallImpactVel = Number(impactVel.toFixed(2));
-      // Prevent crashes from flipping the car onto its side/roof (allow yaw spin only)
+      // Prevent crashes from flipping or launching the car into the sky
       chassisBody.angularVelocity.x *= 0.08;
       chassisBody.angularVelocity.z *= 0.08;
+      chassisBody.velocity.y = Math.min(chassisBody.velocity.y, 1.8);
       if (outcome.damageAdded > 0) {
         lastImpactAt = nowMs;
         collisionDamage = Math.min(100, collisionDamage + outcome.damageAdded);
@@ -543,14 +587,45 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
     const quatTmp = new THREE.Quaternion();
     const eulerTmp = new THREE.Euler(0, 0, 0, 'YXZ');
     const posTmp = new THREE.Vector3();
+    const forwardVecTmp = new THREE.Vector3();
+    const rightVecTmp = new THREE.Vector3();
+    const velVecTmp = new THREE.Vector3();
+    const upCurTmp = new THREE.Vector3();
+    const qCurTmp = new THREE.Quaternion();
+    const qUprightTmp = new THREE.Quaternion();
+    const yawOnlyTmp = new THREE.Euler(0, 0, 0, 'YXZ');
     const wheelOffsetsTmp: [number, number, number, number] = [0, 0, 0, 0];
 
+    let stuckDurationSec = 0;
+    let lastPerfReportAt = 0;
+    let lastPhysicsMs = 0;
+    let lastJsMs = 0;
+    let lastPhysicsAt = 0;
+    let lastRenderFrameAt = 0;
+    let activeAnimLoops = 1;
+
+    const recoverStuckVehicle = () => {
+      const yaw = eulerTmp.y;
+      const backX = Math.sin(yaw) * 1.8;
+      const backZ = Math.cos(yaw) * 1.8;
+      const nx = THREE.MathUtils.clamp(chassisBody.position.x + backX, -WORLD_HALF_EXTENT + 4, WORLD_HALF_EXTENT - 4);
+      const nz = THREE.MathUtils.clamp(chassisBody.position.z + backZ, -WORLD_HALF_EXTENT + 4, WORLD_HALF_EXTENT - 4);
+      const gy = worldEnv.getGroundHeightAt(nx, nz);
+      chassisBody.position.set(nx, gy + spec.wheelRadius + spec.suspensionRestLength + 0.12, nz);
+      chassisBody.velocity.set(0, 0, 0);
+      chassisBody.angularVelocity.set(0, 0, 0);
+      chassisBody.quaternion.setFromEuler(0, yaw, 0);
+      stuckDurationSec = 0;
+    };
+
     const animate = (now: number) => {
-      const rawDt = Math.max(0.001, (now - lastTime) / 1000);
-      // Fixed 1/60s substeps prevent slow-motion physics on software/low-FPS GPUs without tunneling
-      const dt = Math.min(isSoftwareWebGL ? 0.36 : 0.18, rawDt);
-      lastTime = now;
-      elapsedCycle += dt;
+      const frameStartMs = performance.now();
+      try {
+        const rawDt = Math.max(0.001, (now - lastTime) / 1000);
+        // Cap dt & substeps to maintain real-time speed on low-FPS GPUs without CPU spiral-of-death
+        const dt = Math.min(isSoftwareWebGL ? 0.16 : 0.08, rawDt);
+        lastTime = now;
+        elapsedCycle += dt;
 
       const curPhase = phaseRef.current;
       const canDrive = curPhase === 'driving' || curPhase === 'final_drive' || curPhase === 'endpoint_approach';
@@ -569,9 +644,9 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
         chassisBody.quaternion.z,
         chassisBody.quaternion.w,
       );
-      const forwardVec = new THREE.Vector3(0, 0, -1).applyQuaternion(quatTmp);
-      const rightVec = new THREE.Vector3(1, 0, 0).applyQuaternion(quatTmp);
-      const velVec = new THREE.Vector3(chassisBody.velocity.x, 0, chassisBody.velocity.z);
+      const forwardVec = forwardVecTmp.set(0, 0, -1).applyQuaternion(quatTmp);
+      const rightVec = rightVecTmp.set(1, 0, 0).applyQuaternion(quatTmp);
+      const velVec = velVecTmp.set(chassisBody.velocity.x, 0, chassisBody.velocity.z);
       const forwardSpeedMs = velVec.dot(forwardVec);
       const lateralSpeedMs = velVec.dot(rightVec);
       const speedKmh = velVec.length() * 3.6;
@@ -649,27 +724,57 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
 
       syncSpatialWindowColliders(chassisBody.position.x, chassisBody.position.z, false);
 
-      // Step Rigid-Body Physics World
-      physicsWorld.step(1 / 60, dt, isSoftwareWebGL ? 22 : 11);
+      // Step Rigid-Body Physics World with bounded substep budget
+      const physT0 = performance.now();
+      physicsWorld.step(1 / 60, dt, isSoftwareWebGL ? 6 : 4);
+      lastPhysicsMs = performance.now() - physT0;
+      lastPhysicsAt = now;
 
-      // Anti-Flip & Self-Righting Stabilization: keep cars upright on all 4 wheels even after hard crashes
+      // Guard against NaN/Infinity physics corruption after extreme impacts
+      if (
+        !Number.isFinite(chassisBody.position.x) ||
+        !Number.isFinite(chassisBody.position.y) ||
+        !Number.isFinite(chassisBody.position.z) ||
+        !Number.isFinite(chassisBody.velocity.x) ||
+        !Number.isFinite(chassisBody.velocity.z)
+      ) {
+        chassisBody.position.set(spawn.x, spec.wheelRadius + spec.suspensionRestLength + 0.14, spawn.z);
+        chassisBody.velocity.set(0, 0, 0);
+        chassisBody.angularVelocity.set(0, 0, 0);
+        chassisBody.quaternion.setFromEuler(0, spawn.rotY, 0);
+      }
+
+      // Anti-Flip & Self-Righting Stabilization (pre-allocated scratch objects)
       chassisBody.angularVelocity.x = THREE.MathUtils.clamp(chassisBody.angularVelocity.x, -0.35, 0.35);
       chassisBody.angularVelocity.z = THREE.MathUtils.clamp(chassisBody.angularVelocity.z, -0.35, 0.35);
-      const qCur = new THREE.Quaternion(
+      qCurTmp.set(
         chassisBody.quaternion.x,
         chassisBody.quaternion.y,
         chassisBody.quaternion.z,
         chassisBody.quaternion.w,
       );
-      const upCur = new THREE.Vector3(0, 1, 0).applyQuaternion(qCur);
-      if (upCur.y < 0.94) {
-        const yawOnly = new THREE.Euler().setFromQuaternion(qCur, 'YXZ');
-        const qUpright = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yawOnly.y, 0, 'YXZ'));
-        const blend = upCur.y < 0.80 ? 0.55 : Math.min(1, dt * 12);
-        qCur.slerp(qUpright, blend);
-        chassisBody.quaternion.set(qCur.x, qCur.y, qCur.z, qCur.w);
+      upCurTmp.set(0, 1, 0).applyQuaternion(qCurTmp);
+      if (upCurTmp.y < 0.94) {
+        yawOnlyTmp.setFromQuaternion(qCurTmp, 'YXZ');
+        qUprightTmp.setFromEuler(yawOnlyTmp.set(0, yawOnlyTmp.y, 0, 'YXZ'));
+        const blend = upCurTmp.y < 0.80 ? 0.55 : Math.min(1, dt * 12);
+        qCurTmp.slerp(qUprightTmp, blend);
+        chassisBody.quaternion.set(qCurTmp.x, qCurTmp.y, qCurTmp.z, qCurTmp.w);
         chassisBody.angularVelocity.x *= 0.2;
         chassisBody.angularVelocity.z *= 0.2;
+      }
+
+      // Stuck-Vehicle Watchdog + Manual 'R' Recovery
+      if (canDrive && keys.KeyR) {
+        keys.KeyR = false;
+        recoverStuckVehicle();
+      } else if (canDrive && wantFwd && speedKmh < 3 && (wallHitCount > 0 || upCurTmp.y < 0.9)) {
+        stuckDurationSec += dt;
+        if (stuckDurationSec > 2.2) {
+          recoverStuckVehicle();
+        }
+      } else {
+        stuckDurationSec = 0;
       }
 
       // Wake nearby dynamic props before impact proximity + sync awake movable props to Three.js meshes
@@ -684,16 +789,16 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
           movedProps += 1;
         }
         if (dp.body.sleepState !== CANNON.Body.SLEEPING) {
-          const vis = worldEnv.dynamicPropVisuals.get(dp.id);
-          if (vis) {
-            vis.position.set(dp.body.position.x, dp.body.position.y, dp.body.position.z);
-            vis.quaternion.set(
-              dp.body.quaternion.x,
-              dp.body.quaternion.y,
-              dp.body.quaternion.z,
-              dp.body.quaternion.w,
-            );
-          }
+          worldEnv.updateDynamicPropTransform(
+            dp.id,
+            dp.body.position.x,
+            dp.body.position.y,
+            dp.body.position.z,
+            dp.body.quaternion.x,
+            dp.body.quaternion.y,
+            dp.body.quaternion.z,
+            dp.body.quaternion.w,
+          );
         }
       }
 
@@ -769,7 +874,7 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
       sparkTimer = Math.max(0, sparkTimer - dt);
 
       racingAudioService.setRainActive(isRain);
-      const nightFactor = worldEnv.update(dt, elapsedCycle, isRain, myRig.root.position, wMode);
+      const nightFactor = worldEnv.update(dt, elapsedCycle, isRain, myRig.root.position, wMode, camera);
 
       updateCarRigVisuals(myRig, dt, {
         speedKmh: forwardSpeedMs < -0.5 ? -speedKmh : speedKmh,
@@ -1111,15 +1216,66 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
 
       posTmp.copy(myRig.root.position);
       const isModalIdle = curPhase === 'question' || curPhase === 'breakdown' || curPhase === 'completed';
-      const minIntervalMs = isModalIdle ? 1500 : isSoftwareWebGL ? 220 : 0;
+      const minIntervalMs = isModalIdle ? 1500 : isSoftwareWebGL ? 75 : 0;
       const shouldRender =
         (typeof document === 'undefined' || !document.hidden || elapsedCycle < 28.2) &&
         (minIntervalMs === 0 || now - lastRenderAt >= minIntervalMs);
       if (shouldRender) {
         lastRenderAt = now;
+        lastRenderFrameAt = now;
         renderer.render(scene, camera);
       }
-      animId = window.requestAnimationFrame(animate);
+
+      lastJsMs = performance.now() - frameStartMs;
+      const govRes = governor.recordFrame(rawDt * 1000, now);
+      if (govRes.changed) {
+        applyResolutionAndQuality(govRes.preset, govRes.resolutionScale);
+        onDetectedPresetRef.current?.(govRes.preset);
+      }
+
+      const memInfo = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+      const memoryMb = memInfo ? Number((memInfo.usedJSHeapSize / (1024 * 1024)).toFixed(1)) : null;
+
+      if (onPerfTickRef.current && now - lastPerfReportAt >= 450) {
+        lastPerfReportAt = now;
+        onPerfTickRef.current({
+          fps: govRes.stats.fps,
+          avgFps: govRes.stats.avgFps,
+          low1Fps: govRes.stats.low1Fps,
+          frameTimeMs: govRes.stats.avgFrameMs,
+          physicsMs: Number(lastPhysicsMs.toFixed(2)),
+          jsMs: Number(lastJsMs.toFixed(2)),
+          drawCalls: renderer.info.render.calls,
+          triangles: renderer.info.render.triangles,
+          activeObjects: scene.children.length,
+          memoryMb,
+          preset: effectivePreset,
+          resolutionScale: governor.resolutionScale,
+        });
+      }
+
+      const dbgObj = (window as unknown as Record<string, unknown>).__owrDebug as Record<string, unknown> | undefined;
+      if (dbgObj) {
+        dbgObj.fps = govRes.stats.fps;
+        dbgObj.avgFps = govRes.stats.avgFps;
+        dbgObj.low1Fps = govRes.stats.low1Fps;
+        dbgObj.frameTimeMs = govRes.stats.avgFrameMs;
+        dbgObj.physicsMs = Number(lastPhysicsMs.toFixed(2));
+        dbgObj.jsMs = Number(lastJsMs.toFixed(2));
+        dbgObj.drawCalls = renderer.info.render.calls;
+        dbgObj.triangles = renderer.info.render.triangles;
+        dbgObj.resolutionScale = governor.resolutionScale;
+        dbgObj.lastRenderFrameAt = Math.round(lastRenderFrameAt);
+        dbgObj.lastPhysicsAt = Math.round(lastPhysicsAt);
+        dbgObj.activeAnimLoops = activeAnimLoops;
+      }
+      } catch (loopErr) {
+        console.error('[OWR ANIMATION LOOP RECOVERED]', loopErr);
+      } finally {
+        if (!unmounted) {
+          animId = window.requestAnimationFrame(animate);
+        }
+      }
     };
 
     const onBeforeUnload = () => {
@@ -1136,6 +1292,8 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
 
     return () => {
       unmounted = true;
+      activeAnimLoops = 0;
+      applyQualityInPlaceRef.current = null;
       window.cancelAnimationFrame(animId);
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
@@ -1154,7 +1312,10 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
         qz: chassisBody.quaternion.z,
         qw: chassisBody.quaternion.w,
       };
-      for (const entry of remoteRigs.values()) entry.rig.dispose();
+      for (const entry of remoteRigs.values()) {
+        if (entry.colliderBody) physicsWorld.removeBody(entry.colliderBody);
+        entry.rig.dispose();
+      }
       worldEnv.dispose();
       try {
         renderer.dispose();
@@ -1163,7 +1324,13 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
         // ignore
       }
     };
-  }, [myPlayerId, myName, myCarType, myCarColor, spawnIndex, requestedPreset, touchControlsRef]);
+  }, [myPlayerId, myName, myCarType, myCarColor, spawnIndex, touchControlsRef]);
+
+  useEffect(() => {
+    if (!autoQuality) {
+      applyQualityInPlaceRef.current?.(requestedPreset, true);
+    }
+  }, [requestedPreset, autoQuality]);
 
   return <div ref={containerRef} className="w-full h-full relative" data-testid="owr-3d-canvas" />;
 };

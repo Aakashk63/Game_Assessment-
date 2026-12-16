@@ -39,6 +39,7 @@ import { racingService } from '../services/racingService';
 import { racingAudioService } from '../services/racingAudioService';
 import type { PlayerSession } from '../types/game';
 import { OpenWorldRacing3D, type TouchControlState } from './OpenWorldRacing3D';
+import type { PerfSnapshot } from '../engine/racingPerformance';
 
 interface OpenWorldRacingGameProps {
   initialRoom: RacingRoomState;
@@ -67,7 +68,12 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
 
   const [cameraMode, setCameraMode] = useState(0);
   const [weatherMode, setWeatherMode] = useState<RacingWeatherMode>(initialRoom.weatherMode ?? 'dynamic');
-  const [graphicsPreset, setGraphicsPreset] = useState<RacingGraphicsPreset>('high');
+  const [graphicsPreset, setGraphicsPreset] = useState<RacingGraphicsPreset>('medium');
+  const [autoQuality, setAutoQuality] = useState(true);
+  const [showPerfHud, setShowPerfHud] = useState(() =>
+    typeof window !== 'undefined' && window.location.search.includes('perf=1'),
+  );
+  const [perfSnap, setPerfSnap] = useState<PerfSnapshot | null>(null);
   const [showControlsHelp, setShowControlsHelp] = useState(false);
 
   const [secondsLeft, setSecondsLeft] = useState<number>(20);
@@ -237,7 +243,19 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
     };
   }, [room.roomCode, playerSession.playerId, syncFromServer]);
 
-  // Driving countdown synced cleanly to server deadline
+  // Developer-only Performance HUD toggle (Shift+P)
+  useEffect(() => {
+    const onDevKey = (e: KeyboardEvent) => {
+      if (e.shiftKey && e.code === 'KeyP') {
+        setShowPerfHud((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onDevKey);
+    return () => window.removeEventListener('keydown', onDevKey);
+  }, []);
+
+  // Driving countdown synced cleanly to server deadline with deadlock watchdog
+  const phaseAdvanceStartedAtRef = useRef<number>(0);
   useEffect(() => {
     if (!raceSession) return;
     if (raceSession.phase !== 'driving' && raceSession.phase !== 'final_drive') {
@@ -251,8 +269,13 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
       const sec = Math.ceil(remMs / 1000);
       setSecondsLeft(sec);
 
+      if (phaseAdvancingRef.current && Date.now() - phaseAdvanceStartedAtRef.current > 4500) {
+        phaseAdvancingRef.current = false;
+      }
+
       if (remMs <= 0 && !phaseAdvancingRef.current) {
         phaseAdvancingRef.current = true;
+        phaseAdvanceStartedAtRef.current = Date.now();
         withSessionRecovery(() =>
           racingService.advancePhase({ roomCode: room.roomCode, playerId: playerSession.playerId }),
         )
@@ -660,6 +683,7 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
         cameraMode={cameraMode}
         weatherMode={weatherMode}
         graphicsPreset={graphicsPreset}
+        autoQuality={autoQuality}
         repairProgress={{
           tire: repairSteps.tire,
           engine: repairSteps.engine,
@@ -669,6 +693,8 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
         remoteVehiclesRef={remoteListRef}
         touchControlsRef={touchControlsRef}
         onCycleCamera={() => setCameraMode((c) => (c + 1) % 4)}
+        onDetectedPreset={(p) => setGraphicsPreset(p)}
+        onPerfTick={showPerfHud ? setPerfSnap : undefined}
         onTelemetryTick={handleTelemetryTick}
         onNearEndpointChange={setNearEndpoint}
       />
@@ -763,14 +789,15 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
             </button>
             <button
               type="button"
-              onClick={() =>
-                setGraphicsPreset((g) => GRAPHICS_ORDER[(GRAPHICS_ORDER.indexOf(g) + 1) % GRAPHICS_ORDER.length])
-              }
+              onClick={() => {
+                setAutoQuality(false);
+                setGraphicsPreset((g) => GRAPHICS_ORDER[(GRAPHICS_ORDER.indexOf(g) + 1) % GRAPHICS_ORDER.length]);
+              }}
               data-testid="owr-gfx-preset-btn"
               className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-[10px] font-black text-slate-200 flex items-center gap-1.5 cursor-pointer"
               title="Cycle graphics quality (Low / Medium / High / Ultra)"
             >
-              <Settings size={12} /> GFX: {GRAPHICS_PRESETS[graphicsPreset].label}
+              <Settings size={12} /> {autoQuality ? `Auto · ${GRAPHICS_PRESETS[graphicsPreset].label}` : `GFX: ${GRAPHICS_PRESETS[graphicsPreset].label}`}
             </button>
             <button
               type="button"
@@ -797,6 +824,21 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
           </div>
         </div>
       </div>
+
+      {/* DEVELOPER-ONLY PERFORMANCE MONITORING HUD (Shift+P or ?perf=1) */}
+      {showPerfHud && perfSnap && (
+        <div
+          data-testid="owr-dev-perf-hud"
+          className="pointer-events-none absolute bottom-24 left-3 z-30 bg-slate-950/92 border border-emerald-500/40 rounded-xl p-3 font-mono text-[10px] text-emerald-300 space-y-0.5 shadow-2xl min-w-[210px]"
+        >
+          <p className="text-[9px] font-black uppercase tracking-wider text-emerald-400">DEV PERF MONITOR (SHIFT+P)</p>
+          <p>FPS: <strong>{perfSnap.fps}</strong> · Avg: {perfSnap.avgFps} · 1% Low: {perfSnap.low1Fps}</p>
+          <p>Frame: {perfSnap.frameTimeMs}ms · Phys: {perfSnap.physicsMs}ms · JS: {perfSnap.jsMs}ms</p>
+          <p>Draw Calls: {perfSnap.drawCalls} · Tris: {perfSnap.triangles.toLocaleString()}</p>
+          <p>Objects: {perfSnap.activeObjects} {perfSnap.memoryMb !== null ? `· Mem: ${perfSnap.memoryMb} MB` : ''}</p>
+          <p>Quality: {perfSnap.preset.toUpperCase()} · Scale: {Math.round(perfSnap.resolutionScale * 100)}%</p>
+        </div>
+      )}
 
       {/* RIGHT COMPACT LIVE MULTIPLAYER LEADERBOARD */}
       <div className="pointer-events-none absolute top-48 right-3 z-20 hidden sm:block">

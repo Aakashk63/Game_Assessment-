@@ -91,12 +91,24 @@ export interface OpenWorldEnvironmentController {
   physicsReadyPromise: Promise<LondonPhysicsData | null>;
   getGroundHeightAt: (x: number, z: number) => number;
   emitSkidMark: (x: number, z: number, rotY: number) => void;
+  updateDynamicPropTransform: (
+    id: number,
+    x: number,
+    y: number,
+    z: number,
+    qx: number,
+    qy: number,
+    qz: number,
+    qw: number,
+  ) => void;
+  applyQualitySettings: (nextPreset: RacingGraphicsPreset, enableShadows: boolean) => void;
   update: (
     dt: number,
     cycleElapsedSec: number,
     isRain: boolean,
     focusPos: THREE.Vector3,
     weatherMode?: RacingWeatherMode,
+    camera?: THREE.Camera,
   ) => number;
   dispose: () => void;
 }
@@ -218,13 +230,22 @@ export function buildOpenWorldCity(
     highQuality?: boolean;
   } = {},
 ): OpenWorldEnvironmentController {
-  const presetKey: RacingGraphicsPreset =
+  let currentPresetKey: RacingGraphicsPreset =
     options.graphicsPreset ?? (options.highQuality === false ? 'low' : 'high');
-  const preset = GRAPHICS_PRESETS[presetKey];
+  let preset = GRAPHICS_PRESETS[currentPresetKey];
+  let shadowsEnabled = preset.shadows;
   let disposed = false;
 
   const colliders: CityCollider[] = [];
   const dynamicPropVisuals = new Map<number, THREE.Object3D>();
+  const instancedPropRefs = new Map<number, Array<{ mesh: THREE.InstancedMesh; slot: number }>>();
+  const instancedPropMeshes: THREE.InstancedMesh[] = [];
+  const cityChunks: Array<{
+    mesh: THREE.Mesh;
+    box: THREE.Box3;
+    isRoadOrWater: boolean;
+    canCastShadow: boolean;
+  }> = [];
   const disposables: Array<{ dispose: () => void }> = [];
   const clonedMaterialsToDispose: THREE.Material[] = [];
   const roadMaterials: THREE.MeshStandardMaterial[] = [];
@@ -297,7 +318,7 @@ export function buildOpenWorldCity(
     sunLight.shadow.mapSize.height = preset.shadowMapSize;
     sunLight.shadow.camera.near = 25;
     sunLight.shadow.camera.far = 750;
-    const d = presetKey === 'ultra' ? 210 : 165;
+    const d = currentPresetKey === 'ultra' ? 210 : 165;
     sunLight.shadow.camera.left = -d;
     sunLight.shadow.camera.right = d;
     sunLight.shadow.camera.top = d;
@@ -342,10 +363,22 @@ export function buildOpenWorldCity(
 
     // Re-ground dynamic props accurately onto London road/plaza height
     for (const sp of getLondonDynamicPropSpawns()) {
+      const gy = sampleLondonGroundHeight(data, sp.x, sp.z);
       const vis = dynamicPropVisuals.get(sp.id);
       if (vis) {
-        const gy = sampleLondonGroundHeight(data, sp.x, sp.z);
         vis.position.y = gy + sp.halfExtents[1] + 0.02;
+      }
+      const refs = instancedPropRefs.get(sp.id);
+      if (refs && refs.length > 0) {
+        const mtx = new THREE.Matrix4().compose(
+          new THREE.Vector3(sp.x, gy + sp.halfExtents[1] + 0.02, sp.z),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(0, sp.rotY, 0)),
+          new THREE.Vector3(1, 1, 1),
+        );
+        for (const r of refs) {
+          r.mesh.setMatrixAt(r.slot, mtx);
+          r.mesh.instanceMatrix.needsUpdate = true;
+        }
       }
     }
     return data;
@@ -440,6 +473,23 @@ export function buildOpenWorldCity(
         londonRoot = root;
         root.updateMatrixWorld(true);
         groundHeightCache.clear();
+        cityChunks.length = 0;
+        root.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+          const box = mesh.geometry.boundingBox
+            ? mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld)
+            : new THREE.Box3();
+          const isRoadOrWater =
+            ROAD_OBJ_NAMES.has(mesh.name) || WATER_OBJ_NAMES.has(mesh.name);
+          cityChunks.push({
+            mesh,
+            box,
+            isRoadOrWater,
+            canCastShadow: mesh.castShadow,
+          });
+        });
         scene.add(root);
       })
       .catch(() => {});
@@ -507,22 +557,45 @@ export function buildOpenWorldCity(
         dynPrototypes.set(objName, parts);
       }
 
-      for (const sp of getLondonDynamicPropSpawns()) {
-        const objName = dynKindMap[sp.kind];
+      const allSpawns = getLondonDynamicPropSpawns();
+      const byKind = new Map<string, typeof allSpawns>();
+      for (const sp of allSpawns) {
+        const arr = byKind.get(sp.kind) || [];
+        arr.push(sp);
+        byKind.set(sp.kind, arr);
+      }
+
+      const propMtx = new THREE.Matrix4();
+      const propPos = new THREE.Vector3();
+      const propQuat = new THREE.Quaternion();
+      const propEuler = new THREE.Euler();
+      const propScale = new THREE.Vector3(1, 1, 1);
+
+      for (const [kind, spawns] of byKind.entries()) {
+        const objName = dynKindMap[kind];
         const parts = dynPrototypes.get(objName);
-        if (!parts || parts.length === 0) continue;
-        const grp = new THREE.Group();
+        if (!parts || parts.length === 0 || spawns.length === 0) continue;
         for (const p of parts) {
-          const m = new THREE.Mesh(p.geometry, p.material);
-          m.castShadow = preset.shadows;
-          m.receiveShadow = true;
-          grp.add(m);
+          const imesh = new THREE.InstancedMesh(p.geometry, p.material, spawns.length);
+          imesh.castShadow = shadowsEnabled;
+          imesh.receiveShadow = true;
+          imesh.frustumCulled = false;
+          for (let slot = 0; slot < spawns.length; slot += 1) {
+            const sp = spawns[slot];
+            const gy = sampleLondonGroundHeight(londonPhysData, sp.x, sp.z);
+            propPos.set(sp.x, gy + sp.halfExtents[1] + 0.02, sp.z);
+            propEuler.set(0, sp.rotY, 0);
+            propQuat.setFromEuler(propEuler);
+            propMtx.compose(propPos, propQuat, propScale);
+            imesh.setMatrixAt(slot, propMtx);
+            const list = instancedPropRefs.get(sp.id) || [];
+            list.push({ mesh: imesh, slot });
+            instancedPropRefs.set(sp.id, list);
+          }
+          imesh.instanceMatrix.needsUpdate = true;
+          scene.add(imesh);
+          instancedPropMeshes.push(imesh);
         }
-        const gy = sampleLondonGroundHeight(londonPhysData, sp.x, sp.z);
-        grp.position.set(sp.x, gy + sp.halfExtents[1] + 0.02, sp.z);
-        grp.rotation.y = sp.rotY;
-        scene.add(grp);
-        dynamicPropVisuals.set(sp.id, grp);
       }
     })
     .catch(() => {});
@@ -630,13 +703,62 @@ export function buildOpenWorldCity(
   const nightSkyCol = new THREE.Color(0x070a14);
   const rainOvercastCol = new THREE.Color(0x283548);
   const currentSky = new THREE.Color();
+  const whiteColTmp = new THREE.Color(0xffffff);
   const skidMatTmp = new THREE.Matrix4();
   const skidRotTmp = new THREE.Matrix4();
+  const skidRotXTmp = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
+  const dynPosTmp = new THREE.Vector3();
+  const dynQuatTmp = new THREE.Quaternion();
+  const dynScaleTmp = new THREE.Vector3(1, 1, 1);
+  const dynMtxTmp = new THREE.Matrix4();
+  const frustumTmp = new THREE.Frustum();
+  const projScreenTmp = new THREE.Matrix4();
+  const cullBoxTmp = new THREE.Box3();
+  const cullClosestTmp = new THREE.Vector3();
 
   return {
     colliders,
     dynamicPropVisuals,
     physicsReadyPromise,
+    updateDynamicPropTransform(id, x, y, z, qx, qy, qz, qw) {
+      const refs = instancedPropRefs.get(id);
+      if (refs && refs.length > 0) {
+        dynPosTmp.set(x, y, z);
+        dynQuatTmp.set(qx, qy, qz, qw);
+        dynMtxTmp.compose(dynPosTmp, dynQuatTmp, dynScaleTmp);
+        for (let i = 0; i < refs.length; i += 1) {
+          refs[i].mesh.setMatrixAt(refs[i].slot, dynMtxTmp);
+          refs[i].mesh.instanceMatrix.needsUpdate = true;
+        }
+        return;
+      }
+      const vis = dynamicPropVisuals.get(id);
+      if (vis) {
+        vis.position.set(x, y, z);
+        vis.quaternion.set(qx, qy, qz, qw);
+      }
+    },
+    applyQualitySettings(nextPreset, enableShadows) {
+      currentPresetKey = nextPreset;
+      preset = GRAPHICS_PRESETS[nextPreset] ?? GRAPHICS_PRESETS.medium;
+      shadowsEnabled = enableShadows;
+      sunLight.castShadow = enableShadows;
+      if (!preset.envReflections) {
+        scene.environment = null;
+      } else if (pmremGen) {
+        const targetRT =
+          currentEnvRegime === 'night'
+            ? nightEnvRT
+            : currentEnvRegime === 'sunset'
+              ? sunsetEnvRT
+              : dayEnvRT;
+        if (targetRT) scene.environment = targetRT.texture;
+      }
+      for (let i = 0; i < instancedPropMeshes.length; i += 1) {
+        instancedPropMeshes[i].castShadow = enableShadows;
+      }
+      rainGeo.setDrawRange(0, Math.min(rainCount, preset.rainParticles));
+    },
     getGroundHeightAt(x: number, z: number): number {
       if (roadMeshes.length > 0) {
         const key = `${Math.round(x * 2)}_${Math.round(z * 2)}`;
@@ -659,12 +781,12 @@ export function buildOpenWorldCity(
       const gy = sampleLondonGroundHeight(londonPhysData, x, z);
       skidMatTmp.makeTranslation(x, gy + 0.045, z);
       skidRotTmp.makeRotationY(rotY);
-      skidMatTmp.multiply(skidRotTmp).multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2));
+      skidMatTmp.multiply(skidRotTmp).multiply(skidRotXTmp);
       skidMesh.setMatrixAt(skidCursor, skidMatTmp);
       skidMesh.instanceMatrix.needsUpdate = true;
       skidCursor = (skidCursor + 1) % MAX_SKIDS;
     },
-    update(dt, cycleElapsedSec, isRain, focusPos, weatherMode = 'dynamic') {
+    update(dt, cycleElapsedSec, isRain, focusPos, weatherMode = 'dynamic', camera) {
       const normalized = normalizeWeatherMode(weatherMode);
       const effectiveCycle =
         normalized === 'day'
@@ -742,7 +864,7 @@ export function buildOpenWorldCity(
       }
 
       skyDome.position.copy(focusPos);
-      skyMat.color.copy(currentSky).lerp(new THREE.Color(0xffffff), 0.78);
+      skyMat.color.copy(currentSky).lerp(whiteColTmp, 0.78);
 
       if (scene.background instanceof THREE.Color) {
         scene.background.copy(currentSky);
@@ -782,7 +904,52 @@ export function buildOpenWorldCity(
         }
       }
 
-      const propCullR2 = presetKey === 'low' ? 140 * 140 : 250 * 250;
+      // Distance-Based LOD & Box3 Frustum Culling across 146 London City Meshes
+      if (cityChunks.length > 0) {
+        const lodFarDist =
+          currentPresetKey === 'low'
+            ? 150
+            : currentPresetKey === 'medium'
+              ? 260
+              : currentPresetKey === 'high'
+                ? 460
+                : 760;
+        const lodFarSq = lodFarDist * lodFarDist;
+        const shadowNearSq = 110 * 110;
+        let hasFrustum = false;
+        if (camera) {
+          camera.updateMatrixWorld();
+          projScreenTmp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+          frustumTmp.setFromProjectionMatrix(projScreenTmp);
+          hasFrustum = true;
+        }
+        for (let i = 0; i < cityChunks.length; i += 1) {
+          const ch = cityChunks[i];
+          if (ch.isRoadOrWater) {
+            ch.mesh.visible = true;
+            continue;
+          }
+          ch.box.clampPoint(focusPos, cullClosestTmp);
+          const dx = cullClosestTmp.x - focusPos.x;
+          const dz = cullClosestTmp.z - focusPos.z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 > lodFarSq) {
+            ch.mesh.visible = false;
+            continue;
+          }
+          if (hasFrustum) {
+            cullBoxTmp.copy(ch.box).expandByScalar(8);
+            if (!frustumTmp.intersectsBox(cullBoxTmp)) {
+              ch.mesh.visible = false;
+              continue;
+            }
+          }
+          ch.mesh.visible = true;
+          ch.mesh.castShadow = shadowsEnabled && ch.canCastShadow && d2 <= shadowNearSq;
+        }
+      }
+
+      const propCullR2 = currentPresetKey === 'low' ? 140 * 140 : 250 * 250;
       for (const grp of dynamicPropVisuals.values()) {
         const dx = grp.position.x - focusPos.x;
         const dz = grp.position.z - focusPos.z;
@@ -812,6 +979,11 @@ export function buildOpenWorldCity(
         scene.remove(londonRoot);
         londonRoot = null;
       }
+      for (const im of instancedPropMeshes) {
+        scene.remove(im);
+        im.dispose();
+      }
+      instancedPropMeshes.length = 0;
       dayEnvRT?.dispose();
       sunsetEnvRT?.dispose();
       nightEnvRT?.dispose();

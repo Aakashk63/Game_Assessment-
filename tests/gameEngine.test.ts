@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  AdaptiveGraphicsGovernor,
+  classifyHardwareTier,
+  computeRollingPerfStats,
+} from '../src/engine/racingPerformance.ts';
+import {
   buildQuestionDeck,
   computeRopeOffsetPercent,
   DEFAULT_TUG_SETTINGS,
@@ -1798,4 +1803,40 @@ test('DOCX upload parsers work for Open World Racing MCQs and Word Puzzle Q&As w
   assert.equal(wpParsed.validRows[0].answer, 'DNS');
   assert.equal(wpParsed.validRows[1].answer, 'CACHING');
   assert.equal(wpParsed.failedRows.length, 1);
+});
+
+test('AdaptiveGraphicsGovernor and hardware tier classifier enforce hysteresis, cooldowns, and rolling stats', () => {
+  assert.equal(
+    classifyHardwareTier({
+      isSoftwareWebGL: true,
+      isIntegratedGpu: true,
+      deviceMemoryGb: 8,
+      hardwareConcurrency: 8,
+      benchmarkMs: 2,
+    }).preset,
+    'low',
+  );
+  assert.equal(
+    classifyHardwareTier({
+      isSoftwareWebGL: false,
+      isIntegratedGpu: false,
+      deviceMemoryGb: 16,
+      hardwareConcurrency: 12,
+      benchmarkMs: 2.1,
+    }).preset,
+    'high',
+  );
+
+  const stats = computeRollingPerfStats([16, 17, 16, 18, 33, 16, 17]);
+  assert.ok(stats.avgFps > 45);
+  assert.ok(stats.low1Fps < stats.avgFps);
+
+  const gov = new AdaptiveGraphicsGovernor('high', 1.0);
+  let steppedDown = false;
+  for (let i = 0; i < 40; i += 1) {
+    const res = gov.recordFrame(42, 1000 + i * 250);
+    if (res.changed) steppedDown = true;
+  }
+  assert.equal(steppedDown, true);
+  assert.ok(gov.resolutionScale < 1.0);
 });
