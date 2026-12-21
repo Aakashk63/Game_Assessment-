@@ -84,21 +84,30 @@ export function BirdStrikeGame({
     const unsub = birdBattleRoomService.subscribeRoom(room.roomCode, (updated) => {
       setRoom(updated);
     });
-    const pollDelay = 2500 + Math.floor(Math.random() * 600);
+    let pollInFlight = false;
+    const pollDelay = 3500 + Math.floor(Math.random() * 800);
     const poll = window.setInterval(async () => {
-      const fresh = await birdBattleRoomService.getRoom(room.roomCode);
-      if (!fresh) return;
-      setRoom((prev) =>
-        prev.updatedAt === fresh.updatedAt &&
-        prev.status === fresh.status &&
-        prev.currentQuestionIndex === fresh.currentQuestionIndex &&
-        prev.submissions.length === fresh.submissions.length &&
-        prev.launches.length === fresh.launches.length &&
-        prev.blueScore === fresh.blueScore &&
-        prev.orangeScore === fresh.orangeScore
-          ? prev
-          : fresh
-      );
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (birdBattleRoomService.isRealtimeSubscribed(room.roomCode)) return;
+      if (pollInFlight) return;
+      pollInFlight = true;
+      try {
+        const fresh = await birdBattleRoomService.getRoom(room.roomCode);
+        if (!fresh) return;
+        setRoom((prev) =>
+          prev.updatedAt === fresh.updatedAt &&
+          prev.status === fresh.status &&
+          prev.currentQuestionIndex === fresh.currentQuestionIndex &&
+          prev.submissions.length === fresh.submissions.length &&
+          prev.launches.length === fresh.launches.length &&
+          prev.blueScore === fresh.blueScore &&
+          prev.orangeScore === fresh.orangeScore
+            ? prev
+            : fresh
+        );
+      } finally {
+        pollInFlight = false;
+      }
     }, pollDelay);
     return () => {
       unsub();

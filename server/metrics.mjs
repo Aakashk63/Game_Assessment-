@@ -46,8 +46,12 @@ const state = {
   singleFlightCoalesced: 0,
   duplicateEventsDropped: 0,
   failedApiRequests: 0,
+  roomCreateCount: 0,
   roomJoinCount: 0,
+  roomStartCount: 0,
   questionTransitionCount: 0,
+  answerSubmissionCount: 0,
+  questionCompletionCount: 0,
   recentRooms: new Map(), // roomCode -> lastSeenMs
   redisLatency: createLatencyWindow(),
   dbLatency: createLatencyWindow(),
@@ -105,14 +109,29 @@ export function recordRoomActivity(roomCode) {
   }
 }
 
+export function recordRoomCreate() {
+  state.roomCreateCount += 1;
+}
+
 export function recordRoomJoinLatency(ms) {
   state.roomJoinCount += 1;
   recordSample(state.roomJoinLatency, ms);
 }
 
+export function recordRoomStart() {
+  state.roomStartCount += 1;
+}
+
 export function recordTransitionLatency(ms) {
   state.questionTransitionCount += 1;
   recordSample(state.transitionLatency, ms);
+}
+
+export function recordAnswerSubmission(completedQuestion = false) {
+  state.answerSubmissionCount += 1;
+  if (completedQuestion) {
+    state.questionCompletionCount += 1;
+  }
 }
 
 export function getMetricsSnapshot() {
@@ -137,8 +156,12 @@ export function getMetricsSnapshot() {
     },
     multiplayer: {
       activeRoomsEstimated: activeSessions,
+      roomCreateCount: state.roomCreateCount,
       roomJoinCount: state.roomJoinCount,
+      roomStartCount: state.roomStartCount,
       questionTransitionCount: state.questionTransitionCount,
+      answerSubmissionCount: state.answerSubmissionCount,
+      questionCompletionCount: state.questionCompletionCount,
       duplicateEventsDropped: state.duplicateEventsDropped,
     },
     errors: {

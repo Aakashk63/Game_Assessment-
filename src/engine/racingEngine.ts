@@ -385,12 +385,15 @@ export interface RacingSessionState {
   roomCode: string;
   playerId: string;
   assignedQuestionIds: number[];
+  completedQuestionIds?: number[];
   totalQuestions: number;
   currentQuestionIndex: number;
   phase: RacingPhase;
+  stateVersion?: number;
   driveDurationSeconds: 15 | 20;
   driveStartedAtMs: number;
   driveDeadlineAtMs: number;
+  questionPhaseStartedAtMs?: number | null;
   score: number;
   correctCount: number;
   wrongAttempts: number;
@@ -407,13 +410,111 @@ export interface RacingRoomState {
   roomCode: string;
   creatorPlayerId: string;
   status: 'lobby' | 'racing' | 'completed' | 'abandoned';
+  stateVersion?: number;
   questionCount: number;
+  questionIds?: number[];
   questionSetName: string;
   weatherMode: RacingWeatherMode;
+  countdownStartedAtMs?: number | null;
+  countdownDeadlineAtMs?: number | null;
   players: RacingPlayer[];
   progressBoard: RacingPlayerProgress[];
   startedAtMs: number | null;
   updatedAtMs: number;
+}
+
+const RACING_PHASE_ORDER: Record<RacingPhase, number> = {
+  driving: 0,
+  question: 1,
+  breakdown: 2,
+  repair: 3,
+  final_drive: 4,
+  endpoint_approach: 5,
+  completed: 6,
+};
+
+/**
+ * Monotonic room-state reconciliation.
+ * Ensures stale polling responses or out-of-order Realtime events never overwrite newer room state.
+ */
+export function reconcileRacingRoom(
+  current: RacingRoomState,
+  incoming: RacingRoomState,
+): RacingRoomState {
+  if (current.roomCode !== incoming.roomCode) return incoming;
+  if (current.status === 'completed' && incoming.status !== 'completed') return current;
+  if (incoming.status === 'completed') return incoming;
+
+  const curVer = current.stateVersion ?? 0;
+  const incVer = incoming.stateVersion ?? 0;
+  if (curVer > 0 && incVer > 0) {
+    if (incVer < curVer) return current;
+    if (incVer > curVer) return incoming;
+  }
+
+  if (incoming.updatedAtMs < current.updatedAtMs) return current;
+  return incoming;
+}
+
+/**
+ * Monotonic session-state reconciliation.
+ * Prevents stale events from reopening completed questions, rolling back scores,
+ * or regressing an accepted phase transition.
+ */
+export function reconcileRacingSession(
+  current: RacingSessionState | null,
+  incoming: RacingSessionState | null,
+): RacingSessionState | null {
+  if (!incoming) return current;
+  if (!current) return incoming;
+  if (current.sessionId !== incoming.sessionId) return incoming;
+
+  // Completed race state is immutable
+  if (current.phase === 'completed' && incoming.phase !== 'completed') return current;
+  if (incoming.phase === 'completed') return incoming;
+
+  const curVer = current.stateVersion ?? 0;
+  const incVer = incoming.stateVersion ?? 0;
+  if (curVer > 0 && incVer > 0) {
+    if (incVer < curVer) return current;
+    if (incVer > curVer) {
+      const mergedCompleted = Array.from(
+        new Set([...(current.completedQuestionIds ?? []), ...(incoming.completedQuestionIds ?? [])]),
+      );
+      return { ...incoming, completedQuestionIds: mergedCompleted };
+    }
+  }
+
+  // Fallback monotonic guards when stateVersion is missing/equal
+  if (incoming.correctCount < current.correctCount) return current;
+  if (incoming.currentQuestionIndex < current.currentQuestionIndex) return current;
+  if (incoming.score < current.score) return current;
+  if (
+    incoming.currentQuestionIndex === current.currentQuestionIndex &&
+    incoming.correctCount === current.correctCount &&
+    (RACING_PHASE_ORDER[incoming.phase] ?? 0) < (RACING_PHASE_ORDER[current.phase] ?? 0) &&
+    current.phase !== 'breakdown' &&
+    current.phase !== 'repair'
+  ) {
+    return current;
+  }
+
+  const mergedCompleted = Array.from(
+    new Set([...(current.completedQuestionIds ?? []), ...(incoming.completedQuestionIds ?? [])]),
+  );
+  return { ...incoming, completedQuestionIds: mergedCompleted };
+}
+
+export function isRacingQuestionCompleted(
+  session: RacingSessionState | null,
+  questionId: number | null | undefined,
+): boolean {
+  if (!session || questionId === null || questionId === undefined) return false;
+  if (Array.isArray(session.completedQuestionIds) && session.completedQuestionIds.includes(questionId)) {
+    return true;
+  }
+  const idx = session.assignedQuestionIds.indexOf(questionId);
+  return idx >= 0 && idx < session.currentQuestionIndex;
 }
 
 /**

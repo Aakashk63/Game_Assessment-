@@ -43,10 +43,29 @@ export function BirdStrikeLobby({
     const unsub = birdBattleRoomService.subscribeRoom(room.roomCode, (updated) => {
       setRoom(updated);
     });
+    let pollInFlight = false;
+    const pollDelay = 2500 + Math.floor(Math.random() * 500);
     const poll = window.setInterval(async () => {
-      const fresh = await birdBattleRoomService.getRoom(room.roomCode);
-      if (fresh) setRoom(fresh);
-    }, 1000);
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (birdBattleRoomService.isRealtimeSubscribed(room.roomCode)) return;
+      if (pollInFlight) return;
+      pollInFlight = true;
+      try {
+        const fresh = await birdBattleRoomService.getRoom(room.roomCode);
+        if (fresh) {
+          setRoom((prev) =>
+            prev &&
+            prev.updatedAt === fresh.updatedAt &&
+            prev.status === fresh.status &&
+            prev.participants.length === fresh.participants.length
+              ? prev
+              : fresh
+          );
+        }
+      } finally {
+        pollInFlight = false;
+      }
+    }, pollDelay);
     return () => {
       unsub();
       window.clearInterval(poll);

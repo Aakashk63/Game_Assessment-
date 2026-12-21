@@ -26,6 +26,9 @@ import {
   WORLD_HALF_EXTENT,
   computeGearFromSpeed,
   computeRacingLeaderboard,
+  isRacingQuestionCompleted,
+  reconcileRacingRoom,
+  reconcileRacingSession,
   type RacingCarType,
   type RacingGraphicsPreset,
   type RacingOptionLetter,
@@ -180,6 +183,15 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
     [recoverOnLambda],
   );
 
+  const applyRoomUpdate = useCallback((incoming: RacingRoomState) => {
+    setRoom((prev) => reconcileRacingRoom(prev, incoming));
+  }, []);
+
+  const applySessionUpdate = useCallback((incoming: RacingSessionState | null) => {
+    if (!incoming) return;
+    setRaceSession((prev) => reconcileRacingSession(prev, incoming));
+  }, []);
+
   const syncFromServer = useCallback(async () => {
     try {
       const res = await withSessionRecovery(() =>
@@ -188,9 +200,9 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
       if (res.serverTimeMs) {
         serverOffsetMsRef.current = res.serverTimeMs - Date.now();
       }
-      setRoom(res.room);
+      applyRoomUpdate(res.room);
       if (res.session) {
-        setRaceSession(res.session);
+        applySessionUpdate(res.session);
       }
       let changed = false;
       const map = liveVehiclesMapRef.current;
@@ -210,7 +222,7 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
     } catch {
       // ignore transient reconnect hiccup
     }
-  }, [room.roomCode, playerSession.playerId, withSessionRecovery]);
+  }, [room.roomCode, playerSession.playerId, withSessionRecovery, applyRoomUpdate, applySessionUpdate]);
 
   // Initial sync + Realtime channel + fallback telemetry/state polling (Zero 20Hz React re-renders)
   useEffect(() => {
@@ -218,6 +230,8 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
 
     const sub = racingService.subscribeRealtimeRoom(room.roomCode, playerSession.playerId, {
       onTelemetry: (t) => {
+        const existing = liveVehiclesMapRef.current[t.playerId];
+        if (existing && t.updatedAt < existing.updatedAt) return;
         liveVehiclesMapRef.current[t.playerId] = t;
         remoteListRef.current = Object.values(liveVehiclesMapRef.current);
         const now = Date.now();
@@ -232,9 +246,16 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
     });
     realtimeRef.current = sub;
 
+    let pollInFlight = false;
     const statePoll = window.setInterval(() => {
-      void syncFromServer();
-    }, 1800);
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (sub.isRealtimeSubscribed() && Date.now() - lastUiSyncAtRef.current < 4000) return;
+      if (pollInFlight) return;
+      pollInFlight = true;
+      void syncFromServer().finally(() => {
+        pollInFlight = false;
+      });
+    }, 3500);
 
     return () => {
       sub.unsubscribe();
@@ -280,8 +301,8 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
           racingService.advancePhase({ roomCode: room.roomCode, playerId: playerSession.playerId }),
         )
           .then((res) => {
-            setRoom(res.room);
-            setRaceSession(res.session);
+            applyRoomUpdate(res.room);
+            applySessionUpdate(res.session);
             realtimeRef.current?.broadcastRoomEvent();
           })
           .catch(() => {
@@ -442,15 +463,21 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
           })
           .then((res) => {
             if (Array.isArray(res.vehicles)) {
-              setVehiclesMap((prev) => {
-                const next = { ...prev };
-                for (const rv of res.vehicles) {
-                  if (rv.playerId !== playerSession.playerId) {
-                    next[rv.playerId] = rv;
+              let changed = false;
+              const map = liveVehiclesMapRef.current;
+              for (const rv of res.vehicles) {
+                if (rv.playerId !== playerSession.playerId) {
+                  const existing = map[rv.playerId];
+                  if (!existing || rv.updatedAt >= existing.updatedAt) {
+                    map[rv.playerId] = rv;
+                    changed = true;
                   }
                 }
-                return next;
-              });
+              }
+              if (changed) {
+                remoteListRef.current = Object.values(map);
+                setVehiclesMap({ ...map });
+              }
             }
           })
           .catch(() => {});
@@ -573,37 +600,48 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
   }, [playerSession.playerId]);
 
   const handleAnswerSelect = async (letter: RacingOptionLetter) => {
-    if (!raceSession?.currentQuestion || submittingAnswer) return;
+    const q = raceSession?.currentQuestion;
+    if (!q || submittingAnswer) return;
+    if (isRacingQuestionCompleted(raceSession, q.id)) return;
     setSubmittingAnswer(true);
     setActionError(null);
     setQuestionFeedback(null);
+
+    const selectedText =
+      letter === 'A'
+        ? q.optionA
+        : letter === 'B'
+          ? q.optionB
+          : letter === 'C'
+            ? q.optionC
+            : q.optionD;
 
     try {
       const res = await withSessionRecovery(() =>
         racingService.submitAnswer({
           roomCode: room.roomCode,
           playerId: playerSession.playerId,
-          questionId: raceSession.currentQuestion!.id,
+          questionId: q.id,
           selectedOption: letter,
+          selectedText,
         }),
       );
 
+      // Immediately commit authoritative server state so stale polls can never reopen this question
+      applyRoomUpdate(res.room);
+      applySessionUpdate(res.session);
+      realtimeRef.current?.broadcastRoomEvent();
+
       if (res.isCorrect) {
         racingAudioService.playCorrect();
-        setQuestionFeedback({ ok: true, msg: `Correct! +${res.pointsAwarded} pts — Next driving phase unlocked!` });
+        setQuestionFeedback({ ok: true, msg: res.alreadySolved ? 'Question already solved!' : `Correct! +${res.pointsAwarded} pts — Next driving phase unlocked!` });
         window.setTimeout(() => {
           setQuestionFeedback(null);
-          setRoom(res.room);
-          setRaceSession(res.session);
-          realtimeRef.current?.broadcastRoomEvent();
-        }, 750);
+        }, 1200);
       } else {
         racingAudioService.playBreakdown();
         setInRepairBay(false);
         setRepairSteps({ tire: false, engine: false, suspension: false, ignition: false });
-        setRoom(res.room);
-        setRaceSession(res.session);
-        realtimeRef.current?.broadcastRoomEvent();
       }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Answer submission failed.');
@@ -651,8 +689,8 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
         }),
       );
       setInRepairBay(false);
-      setRoom(res.room);
-      setRaceSession(res.session);
+      applyRoomUpdate(res.room);
+      applySessionUpdate(res.session);
       realtimeRef.current?.broadcastRoomEvent();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to complete vehicle repair.');
@@ -990,7 +1028,9 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
       </div>
 
       {/* PHASE 2 OVERLAY: SYSTEM DESIGN MCQ CHECKPOINT (Blocks driving until solved) */}
-      {activePhase === 'question' && raceSession?.currentQuestion && (
+      {activePhase === 'question' &&
+        raceSession?.currentQuestion &&
+        !isRacingQuestionCompleted(raceSession, raceSession.currentQuestion.id) && (
         <div className="absolute inset-0 z-30 bg-slate-950/86 flex items-center justify-center p-4" data-testid="owr-question-modal">
           <div className="w-full max-w-2xl bg-slate-900 border border-slate-700 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1046,6 +1086,16 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Non-blocking Answer Confirmation Toast (persists after modal closes) */}
+      {questionFeedback?.ok && activePhase !== 'question' && (
+        <div
+          data-testid="owr-correct-toast"
+          className="pointer-events-none absolute top-24 left-1/2 -translate-x-1/2 z-40 rounded-2xl bg-emerald-950/95 border border-emerald-400/70 px-5 py-2.5 text-sm font-black text-emerald-200 shadow-2xl flex items-center gap-2"
+        >
+          <CheckCircle2 size={18} className="text-emerald-400" /> {questionFeedback.msg}
         </div>
       )}
 

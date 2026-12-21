@@ -19,6 +19,7 @@ import {
   CAR_SPECS,
   RACING_MAX_PLAYERS,
   canStartRacingMatch,
+  reconcileRacingRoom,
   type RacingCarType,
   type RacingRoomState,
   type RacingSessionState,
@@ -81,29 +82,36 @@ export const OpenWorldRacingLobby: React.FC<OpenWorldRacingLobbyProps> = ({
     }).catch(() => {});
   }, []);
 
-  // Live room sync (Supabase Realtime + fallback HTTP poll while in lobby)
+  // Live room sync (Supabase Realtime + fallback HTTP poll only when Realtime is unhealthy)
   useEffect(() => {
     if (!room?.roomCode) return;
+    let pollInFlight = false;
+    const applyLobbyRoom = (incoming: RacingRoomState, sess: RacingSessionState | null) => {
+      setRoom((prev) => (prev ? reconcileRacingRoom(prev, incoming) : incoming));
+      if (incoming.status === 'racing' || incoming.status === 'completed') {
+        onEnterRaceRef.current(incoming, sess, selectedCarRef.current, selectedColorRef.current);
+      }
+    };
+
     const sub = racingService.subscribeRealtimeRoom(room.roomCode, session.playerId, {
       onTelemetry: () => {},
       onRoomEvent: () => {
         void racingService.getRoomState(room.roomCode, session.playerId).then((res) => {
-          setRoom(res.room);
-          if (res.room.status === 'racing' || res.room.status === 'completed') {
-            onEnterRaceRef.current(res.room, res.session, selectedCarRef.current, selectedColorRef.current);
-          }
+          applyLobbyRoom(res.room, res.session);
         }).catch(() => {});
       },
     });
 
     const poll = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (sub.isRealtimeSubscribed() || pollInFlight) return;
+      pollInFlight = true;
       void racingService.getRoomState(room.roomCode, session.playerId).then((res) => {
-        setRoom(res.room);
-        if (res.room.status === 'racing' || res.room.status === 'completed') {
-          onEnterRaceRef.current(res.room, res.session, selectedCarRef.current, selectedColorRef.current);
-        }
-      }).catch(() => {});
-    }, 900);
+        applyLobbyRoom(res.room, res.session);
+      }).catch(() => {}).finally(() => {
+        pollInFlight = false;
+      });
+    }, 2000);
 
     return () => {
       sub.unsubscribe();

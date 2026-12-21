@@ -211,9 +211,11 @@ export const racingService = {
     playerId: string;
     questionId: number;
     selectedOption: RacingOptionLetter;
+    selectedText?: string;
   }): Promise<{
     alreadySolved: boolean;
     isCorrect: boolean;
+    correctOption?: RacingOptionLetter;
     pointsAwarded: number;
     session: RacingSessionState;
     room: RacingRoomState;
@@ -272,6 +274,7 @@ export const racingService = {
       onRoomEvent: () => void;
     },
   ): {
+    isRealtimeSubscribed: () => boolean;
     broadcastTelemetry: (telemetry: RacingVehicleTelemetry) => void;
     broadcastRoomEvent: () => void;
     unsubscribe: () => void;
@@ -296,6 +299,7 @@ export const racingService = {
         })
       : null;
 
+    let realtimeSubscribed = false;
     if (channel) {
       channel
         .on('broadcast', { event: 'vehicle' }, ({ payload }) => {
@@ -306,10 +310,15 @@ export const racingService = {
         .on('broadcast', { event: 'room_event' }, () => {
           handlers.onRoomEvent();
         })
-        .subscribe();
+        .subscribe((status) => {
+          realtimeSubscribed = status === 'SUBSCRIBED';
+        });
     }
 
     return {
+      isRealtimeSubscribed() {
+        return realtimeSubscribed;
+      },
       broadcastTelemetry(telemetry: RacingVehicleTelemetry) {
         bc?.postMessage({ kind: 'telemetry', sender: playerId, telemetry });
         if (channel) {
@@ -323,6 +332,7 @@ export const racingService = {
         }
       },
       unsubscribe() {
+        realtimeSubscribed = false;
         bc?.close();
         if (channel && supabase) {
           void supabase.removeChannel(channel);

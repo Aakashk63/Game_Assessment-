@@ -76,11 +76,19 @@ export function SatMultiplayerLobby({
       });
     };
     const unsub = satRoomService.subscribeRoom(room.roomCode, applyUpdate);
+    let pollInFlight = false;
     const pollDelay = 6000 + Math.floor(Math.random() * 1200);
     const poll = window.setInterval(async () => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      const fresh = await satRoomService.getRoom(room.roomCode);
-      if (fresh) applyUpdate(fresh);
+      if (satRoomService.isRealtimeSubscribed(room.roomCode)) return;
+      if (pollInFlight) return;
+      pollInFlight = true;
+      try {
+        const fresh = await satRoomService.getRoom(room.roomCode);
+        if (fresh) applyUpdate(fresh);
+      } finally {
+        pollInFlight = false;
+      }
     }, pollDelay);
     return () => {
       unsub();

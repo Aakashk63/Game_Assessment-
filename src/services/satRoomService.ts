@@ -839,6 +839,11 @@ export const satRoomService = {
     return persistSatRoom({ ...room, participants });
   },
 
+  isRealtimeSubscribed(roomCode: string): boolean {
+    const clean = sanitizeRoomCode(roomCode);
+    return sharedSatChannels.get(clean)?.subscribed === true;
+  },
+
   subscribeRoom(roomCode: string, onUpdate: (room: SatBattleRoom) => void): () => void {
     const clean = sanitizeRoomCode(roomCode);
     let cleanRealtime: (() => void) | null = null;
@@ -882,8 +887,8 @@ export const satRoomService = {
         entry = { channel, listeners, subscribed: false };
         sharedSatChannels.set(clean, entry);
         channel.subscribe((status) => {
-          if (entry && status === 'SUBSCRIBED') {
-            entry.subscribed = true;
+          if (entry) {
+            entry.subscribed = status === 'SUBSCRIBED';
           }
         });
       }

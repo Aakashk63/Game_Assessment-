@@ -35,6 +35,7 @@ const BIRD_ROOM_PREFIX = 'edugames_bird_room_';
 const BIRD_SUB_PREFIX = 'edugames_bird_sub_';
 const BIRD_CHANNEL_NAME = 'edugames_bird_battle_sync';
 const inFlightBirdAdvances = new Map<string, Promise<BirdBattleRoom | null>>();
+const birdRealtimeHealthy = new Map<string, boolean>();
 
 function collectLocalSubmissions(
   roomCode: string,
@@ -845,7 +846,13 @@ export const birdBattleRoomService = {
     return persistBirdRoom({ ...room, participants });
   },
 
+  isRealtimeSubscribed(roomCode: string): boolean {
+    const clean = sanitizeRoomCode(roomCode);
+    return birdRealtimeHealthy.get(clean) === true;
+  },
+
   subscribeRoom(roomCode: string, onUpdate: (room: BirdBattleRoom) => void): () => void {
+    const clean = sanitizeRoomCode(roomCode);
     const onStorage = (e: StorageEvent) => {
       if (e.key === `${BIRD_ROOM_PREFIX}${roomCode}` && e.newValue) {
         onUpdate(hydrateLocalRoom(JSON.parse(e.newValue) as BirdBattleRoom));
@@ -865,6 +872,7 @@ export const birdBattleRoomService = {
     if (supabase) {
       try {
         const sb = supabase;
+        birdRealtimeHealthy.set(clean, false);
         const channel = sb
           .channel(`bird-battle-${roomCode}`)
           .on(
@@ -877,11 +885,15 @@ export const birdBattleRoomService = {
               }
             }
           )
-          .subscribe();
+          .subscribe((status) => {
+            birdRealtimeHealthy.set(clean, status === 'SUBSCRIBED');
+          });
         sbUnsub = () => {
+          birdRealtimeHealthy.delete(clean);
           sb.removeChannel(channel);
         };
       } catch {
+        birdRealtimeHealthy.set(clean, false);
         sbUnsub = null;
       }
     }

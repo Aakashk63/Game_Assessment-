@@ -190,16 +190,55 @@ function mapDbAnswer(row) {
   };
 }
 
-async function loadUnifiedStore() {
+async function sbFetchCount(path) {
+  const cfg = getSupabaseConfig();
+  if (!cfg) return 0;
+  const start = performance.now();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), SB_FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${cfg.url}/rest/v1/${path}`, {
+      method: 'HEAD',
+      signal: controller.signal,
+      headers: {
+        apikey: cfg.key,
+        Authorization: `Bearer ${cfg.key}`,
+        Prefer: 'count=exact',
+      },
+    });
+    if (!res.ok) return 0;
+    const range = res.headers.get('content-range') || '';
+    const total = range.split('/')[1];
+    const parsed = Number(total);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  } catch {
+    return 0;
+  } finally {
+    clearTimeout(timeout);
+    recordDbLatency(performance.now() - start);
+  }
+}
+
+async function loadUnifiedStore(opts = {}) {
   const sb = getSupabaseConfig();
   if (!sb) return loadLocalStore();
 
+  const scoresLimit = Math.min(2000, Math.max(1, Number(opts.scoresLimit || 200)));
+  const scoresOffset = Math.max(0, Number(opts.scoresOffset || 0));
+  const answersLimit = Math.min(5000, Math.max(1, Number(opts.answersLimit || 200)));
+  const answersOffset = Math.max(0, Number(opts.answersOffset || 0));
+  const roomsLimit = Math.min(60, Math.max(1, Number(opts.roomsLimit || 30)));
+
   const [scoreRows, ansRows, bankRows, roomRows] = await Promise.all([
-    sbFetch('game_scores?select=*&order=recorded_at.desc&limit=2000'),
-    sbFetch('game_question_answers?select=*&order=submitted_at.desc&limit=5000'),
+    sbFetch(
+      `game_scores?select=id,game_id,player_id,student_name,team_id,score,max_score,correct_count,total_questions,won,details,recorded_at&order=recorded_at.desc&limit=${scoresLimit}&offset=${scoresOffset}`
+    ),
+    sbFetch(
+      `game_question_answers?select=id,game_id,player_id,student_name,team_id,question_id,question_text,selected_option,selected_text,correct_option,correct_text,is_correct,points_awarded,submitted_at&order=submitted_at.desc&limit=${answersLimit}&offset=${answersOffset}`
+    ),
     sbFetch('custom_question_banks?select=*'),
     sbFetch(
-      'sat_battle_rooms?select=room_code,status,current_question_index,total_questions,assessment_name,participants,submissions,started_at,finished_at,updated_at&order=updated_at.desc&limit=60'
+      `sat_battle_rooms?select=room_code,status,current_question_index,total_questions,assessment_name,participants,submissions,started_at,finished_at,updated_at&order=updated_at.desc&limit=${roomsLimit}`
     ).catch(() => []),
   ]);
 
@@ -462,11 +501,43 @@ export async function handleApiRequest(req, res) {
               };
             });
           }
-          const [scoreRows, bankRows] = await Promise.all([
-            sbFetch('game_scores?select=game_id,student_name,score&order=score.desc&limit=1000'),
+          const [bankRows, rpcRows] = await Promise.all([
             sbFetch('custom_question_banks?select=game_id'),
+            sbFetch('rpc/get_games_summary', { method: 'POST', body: '{}' }).catch((err) => {
+              console.warn(
+                JSON.stringify({
+                  ts: new Date().toISOString(),
+                  scope: 'api-games',
+                  event: 'get_games_summary_rpc_fallback',
+                  reason: err instanceof Error ? err.message.slice(0, 120) : 'rpc_unavailable',
+                })
+              );
+              return null;
+            }),
           ]);
           const customSet = new Set((bankRows || []).map((r) => r.game_id));
+
+          if (Array.isArray(rpcRows)) {
+            const byGame = new Map(rpcRows.map((r) => [r.game_id, r]));
+            return Array.from(VALID_GAMES).map((gameId) => {
+              const row = byGame.get(gameId);
+              return {
+                gameId,
+                totalPlays: row ? Number(row.total_plays || 0) : 0,
+                topScorer: row
+                  ? {
+                      studentName: row.top_student_name || 'Student',
+                      score: Number(row.top_score || 0),
+                    }
+                  : null,
+                hasCustomDocxQuestions: customSet.has(gameId),
+              };
+            });
+          }
+
+          const scoreRows = await sbFetch(
+            'game_scores?select=game_id,student_name,score&order=score.desc&limit=1000'
+          );
           return Array.from(VALID_GAMES).map((gameId) => {
             const gameScores = (scoreRows || []).filter((s) => s.game_id === gameId);
             const top = gameScores[0] ?? null;
@@ -590,9 +661,9 @@ export async function handleApiRequest(req, res) {
 
       if (validScores.length > 0 || validAnswers.length > 0) {
         const affectedGames = new Set(validScores.map((s) => s.gameId));
+        await invalidateCache('sat:admin:overview*');
         await invalidateCache([
           'sat:games:summary',
-          'sat:admin:overview',
           ...Array.from(affectedGames).map((gid) => `sat:leaderboard:${gid}`),
         ]);
       }
@@ -674,7 +745,8 @@ export async function handleApiRequest(req, res) {
           store.scores.push(entry);
           saveLocalStore(store);
         }
-        await invalidateCache(['sat:games:summary', 'sat:admin:overview', `sat:leaderboard:${gameId}`]);
+        await invalidateCache('sat:admin:overview*');
+        await invalidateCache(['sat:games:summary', `sat:leaderboard:${gameId}`]);
         recordApiLatency(performance.now() - reqStart, false);
         sendJson(res, 201, { ok: true, entry }, finishHeaders());
         return true;
@@ -723,7 +795,7 @@ export async function handleApiRequest(req, res) {
           store.answers.push(entry);
           saveLocalStore(store);
         }
-        await deleteCache('sat:admin:overview');
+        await invalidateCache('sat:admin:overview*');
         recordApiLatency(performance.now() - reqStart, false);
         sendJson(res, 201, { ok: true, entry }, finishHeaders());
         return true;
@@ -834,11 +906,10 @@ export async function handleApiRequest(req, res) {
         const code = String(saved?.room_code || body?.room_code || '');
         if (code) {
           recordRoomActivity(code);
-          await invalidateCache(
-            gameType === 'sat'
-              ? [`sat:room:meta:${gameType}:${code}`, 'sat:admin:overview']
-              : [`sat:room:meta:${gameType}:${code}`]
-          );
+          await invalidateCache([`sat:room:meta:${gameType}:${code}`]);
+          if (gameType === 'sat') {
+            await invalidateCache('sat:admin:overview*');
+          }
         }
         recordRoomJoinLatency(performance.now() - reqStart);
         recordApiLatency(performance.now() - reqStart, false);
@@ -883,12 +954,25 @@ export async function handleApiRequest(req, res) {
       return true;
     }
 
-    // GET /api/admin/overview
+    // GET /api/admin/overview (supports optional pagination: scoresLimit, scoresOffset, answersLimit, answersOffset, roomsLimit)
     if (req.method === 'GET' && path === '/api/admin/overview') {
+      const scoresLimit = Math.min(2000, Math.max(1, Number(parsedUrl.searchParams.get('scoresLimit') || 200)));
+      const scoresOffset = Math.max(0, Number(parsedUrl.searchParams.get('scoresOffset') || 0));
+      const answersLimit = Math.min(5000, Math.max(1, Number(parsedUrl.searchParams.get('answersLimit') || 200)));
+      const answersOffset = Math.max(0, Number(parsedUrl.searchParams.get('answersOffset') || 0));
+      const roomsLimit = Math.min(60, Math.max(1, Number(parsedUrl.searchParams.get('roomsLimit') || 30)));
+      const cacheKey = `sat:admin:overview:${scoresLimit}:${scoresOffset}:${answersLimit}:${answersOffset}:${roomsLimit}`;
+
       const { value: payload, source } = await getOrSetCache(
-        'sat:admin:overview',
+        cacheKey,
         async () => {
-          const store = await loadUnifiedStore();
+          const store = await loadUnifiedStore({
+            scoresLimit,
+            scoresOffset,
+            answersLimit,
+            answersOffset,
+            roomsLimit,
+          });
           const members = buildMemberSummaries(store.scores, store.answers);
           const topByGame = {};
           for (const gameId of VALID_GAMES) {
@@ -899,6 +983,15 @@ export async function handleApiRequest(req, res) {
           }
           return {
             storage: usingSupabase ? 'supabase' : 'local',
+            pagination: {
+              scoresLimit,
+              scoresOffset,
+              returnedScores: store.scores.length,
+              answersLimit,
+              answersOffset,
+              returnedAnswers: store.answers.length,
+              roomsLimit,
+            },
             members,
             scores: [...store.scores].sort((a, b) => b.recordedAt - a.recordedAt),
             answers: [...store.answers].sort((a, b) => b.submittedAt - a.submittedAt),
@@ -1072,7 +1165,8 @@ export async function handleApiRequest(req, res) {
       for (const gid of targets) {
         await bumpQuestionBankVersion(gid);
       }
-      await invalidateCache(['sat:games:summary', 'sat:admin:overview']);
+      await invalidateCache('sat:admin:overview*');
+      await invalidateCache(['sat:games:summary']);
 
       recordApiLatency(performance.now() - reqStart, false);
       sendJson(
@@ -1115,7 +1209,8 @@ export async function handleApiRequest(req, res) {
       for (const gid of targets) {
         await bumpQuestionBankVersion(gid);
       }
-      await invalidateCache(['sat:games:summary', 'sat:admin:overview']);
+      await invalidateCache('sat:admin:overview*');
+      await invalidateCache(['sat:games:summary']);
       recordApiLatency(performance.now() - reqStart, false);
       sendJson(res, 200, { ok: true, cleared: targetGame }, finishHeaders());
       return true;

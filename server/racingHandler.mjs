@@ -3,6 +3,19 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SYSTEM_DESIGN_CATEGORIES, normalizeDifficulty, normalizePuzzleQuestion, normalizeSystemDesignCategory } from './wordPuzzleFileParser.mjs';
 import { parseUploadedRacingFile } from './racingFileParser.mjs';
+import { acquireIdempotencyLock, getCache, setCache } from './cacheUtils.mjs';
+import {
+  recordAnswerSubmission,
+  recordDuplicateEventDropped,
+  recordRoomActivity,
+  recordRoomCreate,
+  recordRoomJoinLatency,
+  recordRoomStart,
+  recordTransitionLatency,
+} from './metrics.mjs';
+
+const RACING_REDIS_TTL_SECONDS = 3600;
+const COUNTDOWN_ROUNDING_TOLERANCE_MS = 50;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -293,6 +306,56 @@ function saveStore(store, skipDiskFlush = false) {
   }
 }
 
+async function syncRoomSnapshotToRedis(store, roomCode) {
+  const room = store.rooms[roomCode];
+  if (!room) return;
+  const sessions = {};
+  for (const p of room.players) {
+    const key = `${roomCode}::${p.playerId}`;
+    if (store.sessions[key]) sessions[key] = store.sessions[key];
+  }
+  const answers = {};
+  for (const [ak, av] of Object.entries(store.answers)) {
+    if (ak.includes(`r_sess_${roomCode}_`)) answers[ak] = av;
+  }
+  await setCache(`owr:room:${roomCode}`, { room, sessions, answers }, RACING_REDIS_TTL_SECONDS, 60);
+}
+
+async function hydrateRoomFromRedis(store, roomCode) {
+  if (!roomCode || roomCode.length !== 6) return store.rooms[roomCode] || null;
+  const remote = await getCache(`owr:room:${roomCode}`);
+  if (!remote || typeof remote !== 'object' || !remote.room) {
+    return store.rooms[roomCode] || null;
+  }
+  const localRoom = store.rooms[roomCode];
+  const remoteVer = Number(remote.room.stateVersion || 0);
+  const localVer = Number(localRoom?.stateVersion || 0);
+  if (!localRoom || remoteVer > localVer || (remoteVer === localVer && Number(remote.room.updatedAtMs || 0) > Number(localRoom.updatedAtMs || 0))) {
+    store.rooms[roomCode] = remote.room;
+  }
+  if (remote.sessions && typeof remote.sessions === 'object') {
+    for (const [sk, rs] of Object.entries(remote.sessions)) {
+      const ls = store.sessions[sk];
+      const rsv = Number(rs?.stateVersion || 0);
+      const lsv = Number(ls?.stateVersion || 0);
+      if (!ls || rsv > lsv || (rsv === lsv && Number(rs?.correctCount || 0) > Number(ls?.correctCount || 0))) {
+        const mergedCompleted = Array.from(
+          new Set([...(Array.isArray(ls?.completedQuestionIds) ? ls.completedQuestionIds : []), ...(Array.isArray(rs?.completedQuestionIds) ? rs.completedQuestionIds : [])]),
+        );
+        store.sessions[sk] = { ...rs, completedQuestionIds: mergedCompleted };
+      }
+    }
+  }
+  if (remote.answers && typeof remote.answers === 'object') {
+    for (const [ak, ra] of Object.entries(remote.answers)) {
+      if (!Array.isArray(ra)) continue;
+      const la = Array.isArray(store.answers[ak]) ? store.answers[ak] : [];
+      if (ra.length > la.length) store.answers[ak] = ra;
+    }
+  }
+  return store.rooms[roomCode] || null;
+}
+
 function checkAdminPasscode(req) {
   const code = String(req.headers['x-admin-passcode'] || '').trim().toUpperCase();
   return VALID_ADMIN_PASSCODES.has(code) ? code : null;
@@ -436,8 +499,9 @@ function buildProgressBoard(store, room) {
 
 function hydrateSessionForStudent(store, sess) {
   if (!sess) return null;
+  const completedIds = Array.isArray(sess.completedQuestionIds) ? sess.completedQuestionIds : [];
   const qId = sess.assignedQuestionIds[sess.currentQuestionIndex] ?? null;
-  const rawQ = qId ? store.questions.find((q) => q.id === qId) : null;
+  const rawQ = qId && !completedIds.includes(qId) ? store.questions.find((q) => q.id === qId) : null;
   // Security: expose current question options ONLY during active question phase, NEVER expose correctAnswer!
   const exposeQuestion =
     rawQ && sess.phase === 'question' ? sanitizeQuestionPublic(rawQ) : null;
@@ -448,12 +512,15 @@ function hydrateSessionForStudent(store, sess) {
     roomCode: sess.roomCode,
     playerId: sess.playerId,
     assignedQuestionIds: sess.assignedQuestionIds,
+    completedQuestionIds: completedIds,
     totalQuestions: sess.assignedQuestionIds.length,
     currentQuestionIndex: sess.currentQuestionIndex,
     phase: sess.phase,
+    stateVersion: Number(sess.stateVersion || 1),
     driveDurationSeconds: sess.driveDurationSeconds,
     driveStartedAtMs: sess.driveStartedAtMs,
     driveDeadlineAtMs: sess.driveDeadlineAtMs,
+    questionPhaseStartedAtMs: sess.questionPhaseStartedAtMs ?? null,
     score: sess.score,
     correctCount: sess.correctCount,
     wrongAttempts: sess.wrongAttempts,
@@ -472,9 +539,13 @@ function hydrateRoomForClient(store, room) {
     roomCode: room.roomCode,
     creatorPlayerId: room.creatorPlayerId,
     status: room.status,
+    stateVersion: Number(room.stateVersion || 1),
     questionCount: room.questionCount,
+    questionIds: Array.isArray(room.questionIds) ? room.questionIds : [],
     questionSetName: room.questionSetName,
     weatherMode: room.weatherMode,
+    countdownStartedAtMs: room.countdownStartedAtMs ?? null,
+    countdownDeadlineAtMs: room.countdownDeadlineAtMs ?? null,
     players: room.players,
     progressBoard: buildProgressBoard(store, room),
     startedAtMs: room.startedAtMs,
@@ -824,11 +895,14 @@ export async function handleRacingRequest(req, res, helpers) {
       roomCode,
       creatorPlayerId: playerId,
       status: 'lobby',
+      stateVersion: 1,
       questionCount: picked.length,
       questionSetName: categoryFilter === 'ALL' ? 'All Active System Design Topics' : categoryFilter,
       categoryFilter,
       weatherMode,
       questionIds: picked.map((q) => q.id),
+      countdownStartedAtMs: null,
+      countdownDeadlineAtMs: null,
       players: [
         {
           playerId,
@@ -866,12 +940,16 @@ export async function handleRacingRequest(req, res, helpers) {
       },
     };
     saveStore(store);
+    await syncRoomSnapshotToRedis(store, roomCode);
+    recordRoomActivity(roomCode);
+    recordRoomCreate();
 
     sendJson(res, 201, { room: hydrateRoomForClient(store, room) });
     return true;
   }
 
   if (req.method === 'POST' && path === '/api/racing/room/join') {
+    const joinStartMs = performance.now();
     const body = await readJsonBody(req);
     const roomCode = String(body.roomCode || '').replace(/\D/g, '').slice(0, 6);
     const playerId = String(body.playerId || '').trim();
@@ -885,6 +963,7 @@ export async function handleRacingRequest(req, res, helpers) {
     }
 
     const store = loadStore();
+    await hydrateRoomFromRedis(store, roomCode);
     const room = store.rooms[roomCode];
     if (!room) {
       sendJson(res, 404, { error: `Open World Racing room ${roomCode} not found.` });
@@ -938,17 +1017,26 @@ export async function handleRacingRequest(req, res, helpers) {
       // If match already racing and player joins live or reconnects, create an active session cleanly
       if (room.status === 'racing') {
         const sessKey = `${roomCode}::${playerId}`;
+        const joinDeadline = room.countdownDeadlineAtMs && room.countdownDeadlineAtMs > now
+          ? room.countdownDeadlineAtMs
+          : now + NORMAL_DRIVE_SECONDS * 1000;
+        const joinStart = room.countdownDeadlineAtMs && room.countdownDeadlineAtMs > now
+          ? (room.countdownStartedAtMs ?? now)
+          : now;
         store.sessions[sessKey] = {
           sessionId: `r_sess_${roomCode}_${playerId}`,
           roomId: room.roomId,
           roomCode,
           playerId,
-          assignedQuestionIds: room.questionIds,
+          assignedQuestionIds: [...room.questionIds],
+          completedQuestionIds: [],
           currentQuestionIndex: 0,
           phase: 'driving',
+          stateVersion: 1,
           driveDurationSeconds: NORMAL_DRIVE_SECONDS,
-          driveStartedAtMs: now,
-          driveDeadlineAtMs: now + NORMAL_DRIVE_SECONDS * 1000,
+          driveStartedAtMs: joinStart,
+          driveDeadlineAtMs: joinDeadline,
+          questionPhaseStartedAtMs: null,
           score: 0,
           correctCount: 0,
           wrongAttempts: 0,
@@ -968,8 +1056,12 @@ export async function handleRacingRequest(req, res, helpers) {
       }
     }
 
+    room.stateVersion = Number(room.stateVersion || 1) + 1;
     room.updatedAtMs = now;
     saveStore(store);
+    await syncRoomSnapshotToRedis(store, roomCode);
+    recordRoomActivity(roomCode);
+    recordRoomJoinLatency(performance.now() - joinStartMs);
     const sess = store.sessions[`${roomCode}::${playerId}`] || null;
     sendJson(res, 200, {
       room: hydrateRoomForClient(store, room),
@@ -1006,8 +1098,10 @@ export async function handleRacingRequest(req, res, helpers) {
       v.carColor = player.carColor;
     }
 
+    room.stateVersion = Number(room.stateVersion || 1) + 1;
     room.updatedAtMs = Date.now();
     saveStore(store);
+    await syncRoomSnapshotToRedis(store, roomCode);
     sendJson(res, 200, { room: hydrateRoomForClient(store, room) });
     return true;
   }
@@ -1085,8 +1179,12 @@ export async function handleRacingRequest(req, res, helpers) {
 
     const now = Date.now();
     if (room.status === 'lobby') {
+      const countdownDeadline = now + NORMAL_DRIVE_SECONDS * 1000;
       room.status = 'racing';
+      room.stateVersion = Number(room.stateVersion || 1) + 1;
       room.startedAtMs = now;
+      room.countdownStartedAtMs = now;
+      room.countdownDeadlineAtMs = countdownDeadline;
       room.updatedAtMs = now;
       store.vehicles[roomCode] = store.vehicles[roomCode] || {};
 
@@ -1116,11 +1214,14 @@ export async function handleRacingRequest(req, res, helpers) {
           roomCode,
           playerId: p.playerId,
           assignedQuestionIds: [...room.questionIds],
+          completedQuestionIds: [],
           currentQuestionIndex: 0,
           phase: 'driving',
+          stateVersion: 1,
           driveDurationSeconds: NORMAL_DRIVE_SECONDS,
           driveStartedAtMs: now,
-          driveDeadlineAtMs: now + NORMAL_DRIVE_SECONDS * 1000,
+          driveDeadlineAtMs: countdownDeadline,
+          questionPhaseStartedAtMs: null,
           score: 0,
           correctCount: 0,
           wrongAttempts: 0,
@@ -1132,6 +1233,9 @@ export async function handleRacingRequest(req, res, helpers) {
         };
       });
       saveStore(store);
+      await syncRoomSnapshotToRedis(store, roomCode);
+      recordRoomActivity(roomCode);
+      recordRoomStart();
     }
 
     const mySession = store.sessions[`${roomCode}::${playerId}`] || null;
@@ -1148,6 +1252,7 @@ export async function handleRacingRequest(req, res, helpers) {
     const roomCode = stateMatch[1];
     const playerId = String(parsedUrl.searchParams.get('playerId') || '').trim();
     const store = loadStore();
+    await hydrateRoomFromRedis(store, roomCode);
     const room = store.rooms[roomCode];
     if (!room) {
       sendJson(res, 404, { error: 'Room not found.' });
@@ -1178,21 +1283,32 @@ export async function handleRacingRequest(req, res, helpers) {
     }
 
     const store = loadStore();
+    await hydrateRoomFromRedis(store, roomCode);
     const now = Date.now();
     if (!store.rooms[roomCode]) {
-      const picked = pickSessionQuestions(store.questions, Number(clientRoom?.questionCount || 5), clientRoom?.categoryFilter || 'ALL');
+      const hasClientIds = Array.isArray(clientRoom?.questionIds) && clientRoom.questionIds.length > 0;
+      const hasSessIds = Array.isArray(clientSess?.assignedQuestionIds) && clientSess.assignedQuestionIds.length > 0;
+      const picked = hasClientIds || hasSessIds
+        ? []
+        : pickSessionQuestions(store.questions, Number(clientRoom?.questionCount || 5), clientRoom?.categoryFilter || 'ALL');
+      const restoredIds = hasClientIds
+        ? clientRoom.questionIds
+        : hasSessIds
+          ? clientSess.assignedQuestionIds
+          : picked.map((q) => q.id);
       store.rooms[roomCode] = {
         roomId: clientRoom?.roomId || `owr_${roomCode}_${now}`,
         roomCode,
         creatorPlayerId: clientRoom?.creatorPlayerId || playerId,
         status: clientRoom?.status || 'racing',
-        questionCount: Number(clientRoom?.questionCount || picked.length || 5),
+        stateVersion: Math.max(1, Number(clientRoom?.stateVersion || 1)),
+        questionCount: Number(clientRoom?.questionCount || restoredIds.length || 5),
         questionSetName: clientRoom?.questionSetName || 'All Active System Design Topics',
         categoryFilter: clientRoom?.categoryFilter || 'ALL',
         weatherMode: clientRoom?.weatherMode || 'dynamic',
-        questionIds: Array.isArray(clientRoom?.questionIds) && clientRoom.questionIds.length > 0
-          ? clientRoom.questionIds
-          : picked.map((q) => q.id),
+        questionIds: restoredIds,
+        countdownStartedAtMs: clientRoom?.countdownStartedAtMs ?? null,
+        countdownDeadlineAtMs: clientRoom?.countdownDeadlineAtMs ?? null,
         players: Array.isArray(clientRoom?.players) ? clientRoom.players : [],
         startedAtMs: clientRoom?.startedAtMs || now,
         updatedAtMs: now,
@@ -1219,17 +1335,23 @@ export async function handleRacingRequest(req, res, helpers) {
       const assignedIds = Array.isArray(clientSess?.assignedQuestionIds) && clientSess.assignedQuestionIds.length > 0
         ? clientSess.assignedQuestionIds
         : room.questionIds;
+      const completedIds = Array.isArray(clientSess?.completedQuestionIds)
+        ? clientSess.completedQuestionIds
+        : [];
       store.sessions[sessKey] = {
         sessionId: clientSess?.sessionId || `r_sess_${roomCode}_${playerId}`,
         roomId: room.roomId,
         roomCode,
         playerId,
         assignedQuestionIds: assignedIds,
+        completedQuestionIds: completedIds,
         currentQuestionIndex: Math.max(0, Number(clientSess?.currentQuestionIndex || 0)),
         phase: clientSess?.phase || 'driving',
+        stateVersion: Math.max(1, Number(clientSess?.stateVersion || 1)),
         driveDurationSeconds: Number(clientSess?.driveDurationSeconds || NORMAL_DRIVE_SECONDS),
-        driveStartedAtMs: Number(clientSess?.driveStartedAtMs || now),
-        driveDeadlineAtMs: Number(clientSess?.driveDeadlineAtMs || (now + NORMAL_DRIVE_SECONDS * 1000)),
+        driveStartedAtMs: Number(clientSess?.driveStartedAtMs || room.countdownStartedAtMs || now),
+        driveDeadlineAtMs: Number(clientSess?.driveDeadlineAtMs || room.countdownDeadlineAtMs || (now + NORMAL_DRIVE_SECONDS * 1000)),
+        questionPhaseStartedAtMs: clientSess?.questionPhaseStartedAtMs ?? null,
         score: Math.max(0, Number(clientSess?.score || 0)),
         correctCount: Math.max(0, Number(clientSess?.correctCount || 0)),
         wrongAttempts: Math.max(0, Number(clientSess?.wrongAttempts || 0)),
@@ -1251,6 +1373,7 @@ export async function handleRacingRequest(req, res, helpers) {
     }
 
     saveStore(store);
+    await syncRoomSnapshotToRedis(store, roomCode);
     sendJson(res, 200, {
       recovered: true,
       serverTimeMs: now,
@@ -1315,12 +1438,14 @@ export async function handleRacingRequest(req, res, helpers) {
     return true;
   }
 
-  // Advance driving timer -> question OR final_drive -> endpoint_approach (Server deadline checked!)
+  // Advance driving timer -> question OR final_drive -> endpoint_approach (Authoritative countdown deadline enforced!)
   if (req.method === 'POST' && path === '/api/racing/phase-advance') {
+    const transitionStartMs = performance.now();
     const body = await readJsonBody(req);
     const roomCode = String(body.roomCode || '').trim();
     const playerId = String(body.playerId || '').trim();
     const store = loadStore();
+    await hydrateRoomFromRedis(store, roomCode);
     const room = store.rooms[roomCode];
     const sessKey = `${roomCode}::${playerId}`;
     const sess = store.sessions[sessKey];
@@ -1329,9 +1454,19 @@ export async function handleRacingRequest(req, res, helpers) {
       return true;
     }
 
+    // Idempotent: if already transitioned out of driving/final_drive, return current authoritative state
+    if (sess.phase === 'question' || sess.phase === 'endpoint_approach' || sess.phase === 'completed') {
+      recordDuplicateEventDropped();
+      sendJson(res, 200, {
+        room: hydrateRoomForClient(store, room),
+        session: hydrateSessionForStudent(store, sess),
+      });
+      return true;
+    }
+
     const now = Date.now();
-    // Enforce authoritative timer window (allow 800ms client jitter)
-    if ((sess.phase === 'driving' || sess.phase === 'final_drive') && now < sess.driveDeadlineAtMs - 800) {
+    // Strict authoritative deadline check: never reveal question while countdown is still above 00:00
+    if ((sess.phase === 'driving' || sess.phase === 'final_drive') && now < sess.driveDeadlineAtMs - COUNTDOWN_ROUNDING_TOLERANCE_MS) {
       sendJson(res, 409, {
         error: 'Drive timer has not expired yet.',
         remainingMs: Math.max(0, sess.driveDeadlineAtMs - now),
@@ -1340,16 +1475,57 @@ export async function handleRacingRequest(req, res, helpers) {
       return true;
     }
 
+    // Prevent duplicate concurrent transitions via short-lived atomic lock
+    const lock = await acquireIdempotencyLock(`owr:phase:${roomCode}:${playerId}:${sess.currentQuestionIndex}:${sess.phase}`, 3);
+    if (!lock.acquired) {
+      sendJson(res, 200, {
+        room: hydrateRoomForClient(store, room),
+        session: hydrateSessionForStudent(store, sess),
+      });
+      return true;
+    }
+
+    // Never reopen a question that is already completed
+    const completedIds = Array.isArray(sess.completedQuestionIds) ? sess.completedQuestionIds : [];
+    sess.completedQuestionIds = completedIds;
+    while (
+      sess.currentQuestionIndex < sess.assignedQuestionIds.length &&
+      completedIds.includes(sess.assignedQuestionIds[sess.currentQuestionIndex])
+    ) {
+      sess.currentQuestionIndex += 1;
+    }
+
     if (sess.phase === 'driving') {
       sess.totalDrivingSeconds += sess.driveDurationSeconds;
-      sess.phase = 'question';
+      if (sess.currentQuestionIndex >= sess.assignedQuestionIds.length) {
+        sess.phase = 'final_drive';
+        sess.driveDurationSeconds = NORMAL_DRIVE_SECONDS;
+        sess.driveStartedAtMs = now;
+        sess.driveDeadlineAtMs = now + NORMAL_DRIVE_SECONDS * 1000;
+      } else {
+        sess.phase = 'question';
+        sess.questionPhaseStartedAtMs = now;
+      }
     } else if (sess.phase === 'final_drive') {
       sess.totalDrivingSeconds += sess.driveDurationSeconds;
       sess.phase = 'endpoint_approach';
     }
 
+    const transitionKey = `${sess.phase}:${sess.currentQuestionIndex}`;
+    const isNewRoomTransition = room.lastTransitionKey !== transitionKey;
+    if (isNewRoomTransition) {
+      room.lastTransitionKey = transitionKey;
+    }
+
+    sess.stateVersion = Number(sess.stateVersion || 1) + 1;
+    room.stateVersion = Number(room.stateVersion || 1) + 1;
     room.updatedAtMs = now;
     saveStore(store);
+    await syncRoomSnapshotToRedis(store, roomCode);
+    recordRoomActivity(roomCode);
+    if (isNewRoomTransition) {
+      recordTransitionLatency(performance.now() - transitionStartMs);
+    }
     sendJson(res, 200, {
       room: hydrateRoomForClient(store, room),
       session: hydrateSessionForStudent(store, sess),
@@ -1364,6 +1540,7 @@ export async function handleRacingRequest(req, res, helpers) {
     const playerId = String(body.playerId || '').trim();
     const questionId = Number(body.questionId);
     const selectedOption = String(body.selectedOption || '').trim().toUpperCase();
+    const selectedText = typeof body.selectedText === 'string' ? body.selectedText.trim() : '';
 
     if (!VALID_OPTIONS.has(selectedOption)) {
       sendJson(res, 400, { error: 'Selected option must be A, B, C, or D.' });
@@ -1371,6 +1548,7 @@ export async function handleRacingRequest(req, res, helpers) {
     }
 
     const store = loadStore();
+    await hydrateRoomFromRedis(store, roomCode);
     const room = store.rooms[roomCode];
     const sess = store.sessions[`${roomCode}::${playerId}`];
     if (!room || !sess) {
@@ -1378,29 +1556,26 @@ export async function handleRacingRequest(req, res, helpers) {
       return true;
     }
 
-    if (sess.phase !== 'question') {
-      sendJson(res, 409, {
-        error: 'Cannot submit an answer outside question phase.',
+    // Atomic duplicate-click guard
+    const lock = await acquireIdempotencyLock(`owr:ans:${roomCode}:${playerId}:${questionId}:${selectedOption}`, 3);
+    if (!lock.acquired) {
+      sendJson(res, 200, {
+        alreadySolved: true,
+        isCorrect: false,
+        pointsAwarded: 0,
         session: hydrateSessionForStudent(store, sess),
+        room: hydrateRoomForClient(store, room),
       });
       return true;
     }
 
-    const expectedQId = sess.assignedQuestionIds[sess.currentQuestionIndex];
-    if (expectedQId !== questionId) {
-      sendJson(res, 400, { error: 'Question mismatch — skipping questions is not permitted.' });
-      return true;
-    }
+    const completedIds = Array.isArray(sess.completedQuestionIds) ? sess.completedQuestionIds : [];
+    sess.completedQuestionIds = completedIds;
 
-    const q = store.questions.find((item) => item.id === expectedQId);
-    if (!q) {
-      sendJson(res, 404, { error: 'Assigned question not found.' });
-      return true;
-    }
-
-    const ansKey = `${sess.sessionId}::${expectedQId}`;
+    // Idempotent check BEFORE phase check: duplicate retries for an already solved question never error out
+    const ansKey = `${sess.sessionId}::${questionId}`;
     const priorAttempts = store.answers[ansKey] || [];
-    if (priorAttempts.some((a) => a.isCorrect)) {
+    if (completedIds.includes(questionId) || priorAttempts.some((a) => a.isCorrect)) {
       sendJson(res, 200, {
         alreadySolved: true,
         isCorrect: true,
@@ -1411,7 +1586,46 @@ export async function handleRacingRequest(req, res, helpers) {
       return true;
     }
 
-    const isCorrect = selectedOption === q.correctAnswer;
+    if (sess.phase !== 'question') {
+      sendJson(res, 409, {
+        error: 'Cannot submit an answer outside question phase.',
+        session: hydrateSessionForStudent(store, sess),
+        room: hydrateRoomForClient(store, room),
+      });
+      return true;
+    }
+
+    const expectedQId = sess.assignedQuestionIds[sess.currentQuestionIndex];
+    if (expectedQId !== questionId) {
+      sendJson(res, 400, {
+        error: 'Question mismatch — skipping questions is not permitted.',
+        session: hydrateSessionForStudent(store, sess),
+      });
+      return true;
+    }
+
+    const q = store.questions.find((item) => item.id === expectedQId);
+    if (!q) {
+      sendJson(res, 404, { error: 'Assigned question not found.' });
+      return true;
+    }
+
+    // Strict validation against the authoritative question record's correct option & text
+    const optionTextMap = {
+      A: String(q.optionA || '').trim(),
+      B: String(q.optionB || '').trim(),
+      C: String(q.optionC || '').trim(),
+      D: String(q.optionD || '').trim(),
+    };
+    const norm = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const expectedCorrectOption = String(q.correctAnswer || '').trim().toUpperCase();
+    const expectedCorrectText = optionTextMap[expectedCorrectOption] || '';
+    const letterMatches = selectedOption === expectedCorrectOption;
+    const textMatches = selectedText
+      ? norm(selectedText) === norm(expectedCorrectText)
+      : true;
+    const isCorrect = letterMatches && textMatches;
+
     const now = Date.now();
     const pointsAwarded = isCorrect ? q.points : 0;
 
@@ -1425,12 +1639,16 @@ export async function handleRacingRequest(req, res, helpers) {
     store.answers[ansKey] = priorAttempts;
 
     if (isCorrect) {
-      sess.correctCount += 1;
+      if (!completedIds.includes(expectedQId)) {
+        completedIds.push(expectedQId);
+      }
+      sess.correctCount = completedIds.length;
       sess.score += pointsAwarded;
       sess.currentQuestionIndex += 1;
       sess.driveDurationSeconds = NORMAL_DRIVE_SECONDS;
       sess.driveStartedAtMs = now;
       sess.driveDeadlineAtMs = now + NORMAL_DRIVE_SECONDS * 1000;
+      sess.questionPhaseStartedAtMs = null;
       sess.phase =
         sess.currentQuestionIndex >= sess.assignedQuestionIds.length
           ? 'final_drive'
@@ -1439,6 +1657,7 @@ export async function handleRacingRequest(req, res, helpers) {
       // Wrong answer -> Vehicle Breakdown! Do NOT advance question index!
       sess.wrongAttempts += 1;
       sess.phase = 'breakdown';
+      sess.questionPhaseStartedAtMs = null;
       if (store.vehicles[roomCode]?.[playerId]) {
         store.vehicles[roomCode][playerId].isDamaged = true;
         store.vehicles[roomCode][playerId].speedKmh = 0;
@@ -1446,12 +1665,18 @@ export async function handleRacingRequest(req, res, helpers) {
       }
     }
 
+    sess.stateVersion = Number(sess.stateVersion || 1) + 1;
+    room.stateVersion = Number(room.stateVersion || 1) + 1;
     room.updatedAtMs = now;
     saveStore(store);
+    await syncRoomSnapshotToRedis(store, roomCode);
+    recordRoomActivity(roomCode);
+    recordAnswerSubmission(isCorrect);
 
     sendJson(res, 200, {
       alreadySolved: false,
       isCorrect,
+      correctOption: expectedCorrectOption,
       pointsAwarded,
       session: hydrateSessionForStudent(store, sess),
       room: hydrateRoomForClient(store, room),
@@ -1486,14 +1711,19 @@ export async function handleRacingRequest(req, res, helpers) {
     sess.driveDurationSeconds = REPAIR_DRIVE_SECONDS;
     sess.driveStartedAtMs = now;
     sess.driveDeadlineAtMs = now + REPAIR_DRIVE_SECONDS * 1000;
+    sess.stateVersion = Number(sess.stateVersion || 1) + 1;
 
     if (store.vehicles[roomCode]?.[playerId]) {
       store.vehicles[roomCode][playerId].isDamaged = false;
       store.vehicles[roomCode][playerId].repairProgress = 100;
     }
 
+    room.stateVersion = Number(room.stateVersion || 1) + 1;
     room.updatedAtMs = now;
     saveStore(store);
+    await syncRoomSnapshotToRedis(store, roomCode);
+    recordRoomActivity(roomCode);
+    recordTransitionLatency(performance.now() - transitionStartMs);
     sendJson(res, 200, {
       repaired: true,
       nextDriveSeconds: REPAIR_DRIVE_SECONDS,
@@ -1569,14 +1799,19 @@ export async function handleRacingRequest(req, res, helpers) {
     sess.finishPosition = finishedCount + 1;
     sess.phase = 'completed';
     sess.completedAtMs = now;
+    sess.stateVersion = Number(sess.stateVersion || 1) + 1;
 
     const totalPlayers = room.players.length;
     const newFinished = finishedCount + 1;
     if (newFinished >= totalPlayers) {
       room.status = 'completed';
     }
+    room.stateVersion = Number(room.stateVersion || 1) + 1;
     room.updatedAtMs = now;
     saveStore(store);
+    await syncRoomSnapshotToRedis(store, roomCode);
+    recordRoomActivity(roomCode);
+    recordAnswerSubmission(isCorrect);
 
     sendJson(res, 200, {
       completed: true,
