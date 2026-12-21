@@ -13,7 +13,9 @@ export interface StoredQuestionBank {
 
 const Q_STORAGE_PREFIX = 'edugames_custom_qbank_';
 const Q_CHANNEL_NAME = 'edugames_question_bank_sync';
+const QUESTION_BANK_TTL_MS = 30_000;
 const inFlightRefresh = new Map<QuestionBankGameId, Promise<readonly SatQuestion[]>>();
+const lastRefreshedAt = new Map<QuestionBankGameId, number>();
 
 export function getStoredCustomQuestionBank(gameId: QuestionBankGameId): StoredQuestionBank | null {
   if (typeof window === 'undefined') return null;
@@ -33,6 +35,7 @@ export function setStoredCustomQuestionBank(
   bank: StoredQuestionBank | null
 ) {
   if (typeof window === 'undefined') return;
+  lastRefreshedAt.set(gameId, Date.now());
   if (bank && bank.questions.length > 0) {
     localStorage.setItem(`${Q_STORAGE_PREFIX}${gameId}`, JSON.stringify(bank));
   } else {
@@ -61,8 +64,14 @@ export async function refreshQuestionBankFromServer(
   gameId: QuestionBankGameId,
   force = false
 ): Promise<readonly SatQuestion[]> {
-  if (!force && inFlightRefresh.has(gameId)) {
-    return inFlightRefresh.get(gameId)!;
+  if (!force) {
+    const last = lastRefreshedAt.get(gameId) ?? 0;
+    if (last > 0 && Date.now() - last < QUESTION_BANK_TTL_MS) {
+      return getActiveSatQuestions(gameId);
+    }
+    if (inFlightRefresh.has(gameId)) {
+      return inFlightRefresh.get(gameId)!;
+    }
   }
 
   const run = (async (): Promise<readonly SatQuestion[]> => {

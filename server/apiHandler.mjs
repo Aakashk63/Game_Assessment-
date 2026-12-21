@@ -4,6 +4,24 @@ import { fileURLToPath } from 'node:url';
 import { parseQuestionsFromDocxBuffer } from './docxParser.mjs';
 import { handleWordPuzzleRequest } from './wordPuzzleHandler.mjs';
 import { handleRacingRequest } from './racingHandler.mjs';
+import {
+  acquireIdempotencyLock,
+  bumpQuestionBankVersion,
+  deleteCache,
+  getOrSetCache,
+  getQuestionBankVersion,
+  healthCheck as redisHealthCheck,
+  invalidateCache,
+} from './cacheUtils.mjs';
+import {
+  getMetricsSnapshot,
+  recordApiLatency,
+  recordDbLatency,
+  recordRoomActivity,
+  recordRoomJoinLatency,
+} from './metrics.mjs';
+
+const SB_FETCH_TIMEOUT_MS = Number(process.env.SUPABASE_TIMEOUT_MS || 8000);
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const LOCAL_STORE_PATH = process.env.VERCEL
@@ -38,21 +56,30 @@ function getSupabaseConfig() {
 async function sbFetch(path, options = {}) {
   const cfg = getSupabaseConfig();
   if (!cfg) return null;
-  const res = await fetch(`${cfg.url}/rest/v1/${path}`, {
-    ...options,
-    headers: {
-      apikey: cfg.key,
-      Authorization: `Bearer ${cfg.key}`,
-      'Content-Type': 'application/json',
-      ...(options.headers || {}),
-    },
-  });
-  if (!res.ok) {
-    const txt = await res.text().catch(() => '');
-    throw new Error(`Supabase REST ${res.status}: ${txt || res.statusText}`);
+  const start = performance.now();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), SB_FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${cfg.url}/rest/v1/${path}`, {
+      ...options,
+      signal: options.signal ?? controller.signal,
+      headers: {
+        apikey: cfg.key,
+        Authorization: `Bearer ${cfg.key}`,
+        'Content-Type': 'application/json',
+        ...(options.headers || {}),
+      },
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      throw new Error(`Supabase REST ${res.status}: ${txt || res.statusText}`);
+    }
+    const text = await res.text();
+    return text ? JSON.parse(text) : null;
+  } finally {
+    clearTimeout(timeout);
+    recordDbLatency(performance.now() - start);
   }
-  const text = await res.text();
-  return text ? JSON.parse(text) : null;
 }
 
 function createEmptyStore() {
@@ -88,12 +115,15 @@ function saveLocalStore(store) {
   writeFileSync(LOCAL_STORE_PATH, JSON.stringify(store, null, 2), 'utf8');
 }
 
-function sendJson(res, statusCode, payload) {
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.statusCode = statusCode;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,X-Idempotency-Key');
+  for (const [k, v] of Object.entries(extraHeaders)) {
+    if (v !== undefined && v !== null) res.setHeader(k, String(v));
+  }
   res.end(JSON.stringify(payload));
 }
 
@@ -302,6 +332,37 @@ function buildMemberSummaries(scores, answers) {
   );
 }
 
+async function fetchQuestionBank(gameId) {
+  const usingSupabase = Boolean(getSupabaseConfig());
+  if (!usingSupabase) {
+    const store = loadLocalStore();
+    return store.customQuestions[gameId] ?? null;
+  }
+  const rows = await sbFetch(`custom_question_banks?game_id=eq.${encodeURIComponent(gameId)}&select=*&limit=1`);
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (!row) return null;
+  return {
+    fileName: row.file_name,
+    uploadedAt: row.uploaded_at ? new Date(row.uploaded_at).getTime() : Date.now(),
+    questions: row.questions || [],
+    answerKey: row.answer_key || {},
+  };
+}
+
+async function fetchGameScores(gameId) {
+  const usingSupabase = Boolean(getSupabaseConfig());
+  if (!usingSupabase) {
+    const store = loadLocalStore();
+    return store.scores
+      .filter((s) => s.gameId === gameId)
+      .sort((a, b) => b.score - a.score || b.recordedAt - a.recordedAt);
+  }
+  const rows = await sbFetch(
+    `game_scores?game_id=eq.${encodeURIComponent(gameId)}&select=*&order=score.desc,recorded_at.desc&limit=500`
+  );
+  return (rows || []).map(mapDbScore);
+}
+
 /**
  * Handles `/api/...` HTTP requests across Vite dev/preview, standalone Node, and Vercel Serverless.
  */
@@ -314,9 +375,14 @@ export async function handleApiRequest(req, res) {
     return true;
   }
 
+  const reqStart = performance.now();
   const parsedUrl = new URL(urlStr, 'http://localhost');
   const path = parsedUrl.pathname;
   const usingSupabase = Boolean(getSupabaseConfig());
+  const finishHeaders = (extra = {}) => ({
+    'X-Response-Time-Ms': String(Number((performance.now() - reqStart).toFixed(2))),
+    ...extra,
+  });
 
   try {
     if (path.startsWith('/api/word-puzzle')) {
@@ -338,29 +404,89 @@ export async function handleApiRequest(req, res) {
     }
 
     if (req.method === 'GET' && path === '/api/health') {
-      sendJson(res, 200, {
-        ok: true,
-        service: 'edugames-arena-api',
-        storage: usingSupabase ? 'supabase' : 'local',
-        timestamp: Date.now(),
-      });
+      const redis = await redisHealthCheck();
+      recordApiLatency(performance.now() - reqStart, false);
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          service: 'edugames-arena-api',
+          storage: usingSupabase ? 'supabase' : 'local',
+          redis: {
+            configured: redis.configured,
+            ok: redis.ok,
+            mode: redis.mode,
+            circuitState: redis.circuitState,
+            latencyMs: redis.latencyMs,
+          },
+          timestamp: Date.now(),
+        },
+        finishHeaders()
+      );
       return true;
     }
 
-    // GET /api/games -> summary across all 6 games
+    if (req.method === 'GET' && path === '/api/admin/metrics') {
+      const redis = await redisHealthCheck();
+      recordApiLatency(performance.now() - reqStart, false);
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          redis,
+          metrics: getMetricsSnapshot(),
+          timestamp: Date.now(),
+        },
+        finishHeaders()
+      );
+      return true;
+    }
+
+    // GET /api/games -> lightweight cached summary across all 6 games
     if (req.method === 'GET' && path === '/api/games') {
-      const store = await loadUnifiedStore();
-      const summary = Array.from(VALID_GAMES).map((gameId) => {
-        const gameScores = store.scores.filter((s) => s.gameId === gameId);
-        const top = [...gameScores].sort((a, b) => b.score - a.score)[0] ?? null;
-        return {
-          gameId,
-          totalPlays: gameScores.length,
-          topScorer: top ? { studentName: top.studentName, score: top.score } : null,
-          hasCustomDocxQuestions: Boolean(store.customQuestions[gameId]),
-        };
-      });
-      sendJson(res, 200, { games: summary, storage: usingSupabase ? 'supabase' : 'local' });
+      const { value: summary, source } = await getOrSetCache(
+        'sat:games:summary',
+        async () => {
+          if (!usingSupabase) {
+            const store = loadLocalStore();
+            return Array.from(VALID_GAMES).map((gameId) => {
+              const gameScores = store.scores.filter((s) => s.gameId === gameId);
+              const top = [...gameScores].sort((a, b) => b.score - a.score)[0] ?? null;
+              return {
+                gameId,
+                totalPlays: gameScores.length,
+                topScorer: top ? { studentName: top.studentName, score: top.score } : null,
+                hasCustomDocxQuestions: Boolean(store.customQuestions[gameId]),
+              };
+            });
+          }
+          const [scoreRows, bankRows] = await Promise.all([
+            sbFetch('game_scores?select=game_id,student_name,score&order=score.desc&limit=1000'),
+            sbFetch('custom_question_banks?select=game_id'),
+          ]);
+          const customSet = new Set((bankRows || []).map((r) => r.game_id));
+          return Array.from(VALID_GAMES).map((gameId) => {
+            const gameScores = (scoreRows || []).filter((s) => s.game_id === gameId);
+            const top = gameScores[0] ?? null;
+            return {
+              gameId,
+              totalPlays: gameScores.length,
+              topScorer: top ? { studentName: top.student_name, score: Number(top.score || 0) } : null,
+              hasCustomDocxQuestions: customSet.has(gameId),
+            };
+          });
+        },
+        { ttlSeconds: 20, jitterSeconds: 5 }
+      );
+      recordApiLatency(performance.now() - reqStart, false);
+      sendJson(
+        res,
+        200,
+        { games: summary, storage: usingSupabase ? 'supabase' : 'local' },
+        finishHeaders({ 'X-Cache': source })
+      );
       return true;
     }
 
@@ -462,11 +588,26 @@ export async function handleApiRequest(req, res) {
         saveLocalStore(store);
       }
 
-      sendJson(res, 201, {
-        ok: true,
-        scoresInserted: validScores.length,
-        answersInserted: validAnswers.length,
-      });
+      if (validScores.length > 0 || validAnswers.length > 0) {
+        const affectedGames = new Set(validScores.map((s) => s.gameId));
+        await invalidateCache([
+          'sat:games:summary',
+          'sat:admin:overview',
+          ...Array.from(affectedGames).map((gid) => `sat:leaderboard:${gid}`),
+        ]);
+      }
+
+      recordApiLatency(performance.now() - reqStart, false);
+      sendJson(
+        res,
+        201,
+        {
+          ok: true,
+          scoresInserted: validScores.length,
+          answersInserted: validAnswers.length,
+        },
+        finishHeaders()
+      );
       return true;
     }
 
@@ -479,11 +620,18 @@ export async function handleApiRequest(req, res) {
       }
 
       if (resource === 'scores' && req.method === 'GET') {
-        const store = await loadUnifiedStore();
-        const gameScores = store.scores
-          .filter((s) => s.gameId === gameId)
-          .sort((a, b) => b.score - a.score || b.recordedAt - a.recordedAt);
-        sendJson(res, 200, { gameId, scores: gameScores, topScorer: gameScores[0] ?? null });
+        const { value: gameScores, source } = await getOrSetCache(
+          `sat:leaderboard:${gameId}`,
+          () => fetchGameScores(gameId),
+          { ttlSeconds: 15, jitterSeconds: 5 }
+        );
+        recordApiLatency(performance.now() - reqStart, false);
+        sendJson(
+          res,
+          200,
+          { gameId, scores: gameScores, topScorer: gameScores[0] ?? null },
+          finishHeaders({ 'X-Cache': source })
+        );
         return true;
       }
 
@@ -526,7 +674,9 @@ export async function handleApiRequest(req, res) {
           store.scores.push(entry);
           saveLocalStore(store);
         }
-        sendJson(res, 201, { ok: true, entry });
+        await invalidateCache(['sat:games:summary', 'sat:admin:overview', `sat:leaderboard:${gameId}`]);
+        recordApiLatency(performance.now() - reqStart, false);
+        sendJson(res, 201, { ok: true, entry }, finishHeaders());
         return true;
       }
 
@@ -573,32 +723,48 @@ export async function handleApiRequest(req, res) {
           store.answers.push(entry);
           saveLocalStore(store);
         }
-        sendJson(res, 201, { ok: true, entry });
+        await deleteCache('sat:admin:overview');
+        recordApiLatency(performance.now() - reqStart, false);
+        sendJson(res, 201, { ok: true, entry }, finishHeaders());
         return true;
       }
 
       if (resource === 'questions' && req.method === 'GET') {
-        const store = await loadUnifiedStore();
-        const custom = store.customQuestions[gameId];
-        if (custom && Array.isArray(custom.questions) && custom.questions.length > 0) {
-          sendJson(res, 200, {
-            isCustom: true,
-            fileName: custom.fileName,
-            uploadedAt: custom.uploadedAt,
-            questions: custom.questions,
-          });
-        } else {
-          sendJson(res, 200, { isCustom: false, questions: null });
-        }
+        const version = await getQuestionBankVersion(gameId);
+        const cacheKey = `sat:questions:${gameId}:v${version}`;
+        const { value: payload, source } = await getOrSetCache(
+          cacheKey,
+          async () => {
+            const custom = await fetchQuestionBank(gameId);
+            if (custom && Array.isArray(custom.questions) && custom.questions.length > 0) {
+              return {
+                isCustom: true,
+                version,
+                fileName: custom.fileName,
+                uploadedAt: custom.uploadedAt,
+                questions: custom.questions,
+              };
+            }
+            return { isCustom: false, version, questions: null };
+          },
+          { ttlSeconds: 3600, jitterSeconds: 120 }
+        );
+        recordApiLatency(performance.now() - reqStart, false);
+        sendJson(res, 200, payload, finishHeaders({ 'X-Cache': source }));
         return true;
       }
 
       if (resource === 'evaluate' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        const store = await loadUnifiedStore();
-        const custom = store.customQuestions[gameId];
+        const version = await getQuestionBankVersion(gameId);
+        const { value: custom } = await getOrSetCache(
+          `sat:questions:key:${gameId}:v${version}`,
+          () => fetchQuestionBank(gameId),
+          { ttlSeconds: 3600, jitterSeconds: 120 }
+        );
         if (!custom) {
-          sendJson(res, 200, { isCustom: false });
+          recordApiLatency(performance.now() - reqStart, false);
+          sendJson(res, 200, { isCustom: false }, finishHeaders());
           return true;
         }
         const qId = Number(body.questionId);
@@ -638,6 +804,16 @@ export async function handleApiRequest(req, res) {
       const gameType = roomPostMatch[1];
       const isCreate = parsedUrl.searchParams.get('mode') === 'create';
       const body = await readJsonBody(req);
+      const idempotencyKey =
+        req.headers?.['x-idempotency-key'] || (typeof body.idempotencyKey === 'string' ? body.idempotencyKey : null);
+      if (idempotencyKey) {
+        const lock = await acquireIdempotencyLock(`sat:idem:room:${gameType}:${idempotencyKey}`, 10);
+        if (!lock.acquired) {
+          recordApiLatency(performance.now() - reqStart, false);
+          sendJson(res, 409, { error: 'Duplicate request ignored', duplicate: true }, finishHeaders());
+          return true;
+        }
+      }
       const table =
         gameType === 'sat'
           ? 'sat_battle_rooms'
@@ -655,11 +831,23 @@ export async function handleApiRequest(req, res) {
           body: JSON.stringify(body),
         });
         const saved = Array.isArray(rows) ? rows[0] : rows;
-        sendJson(res, 200, gameType === 'tug' ? { room: saved } : { row: saved });
+        const code = String(saved?.room_code || body?.room_code || '');
+        if (code) {
+          recordRoomActivity(code);
+          await invalidateCache(
+            gameType === 'sat'
+              ? [`sat:room:meta:${gameType}:${code}`, 'sat:admin:overview']
+              : [`sat:room:meta:${gameType}:${code}`]
+          );
+        }
+        recordRoomJoinLatency(performance.now() - reqStart);
+        recordApiLatency(performance.now() - reqStart, false);
+        sendJson(res, 200, gameType === 'tug' ? { room: saved } : { row: saved }, finishHeaders());
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (/23505|duplicate|already exists|409/i.test(msg)) {
-          sendJson(res, 409, { error: 'Room code already exists' });
+          recordApiLatency(performance.now() - reqStart, false);
+          sendJson(res, 409, { error: 'Room code already exists' }, finishHeaders());
           return true;
         }
         throw err;
@@ -676,52 +864,73 @@ export async function handleApiRequest(req, res) {
           : gameType === 'bird'
           ? 'bird_battle_rooms'
           : 'multiplayer_rooms';
-      const rows = await sbFetch(`${table}?room_code=eq.${code}&select=*&limit=1`);
-      const found = Array.isArray(rows) ? rows[0] ?? null : null;
-      sendJson(res, 200, gameType === 'tug' ? { room: found } : { row: found });
+      recordRoomActivity(code);
+      const { value: found, source } = await getOrSetCache(
+        `sat:room:meta:${gameType}:${code}`,
+        async () => {
+          const rows = await sbFetch(`${table}?room_code=eq.${code}&select=*&limit=1`);
+          return Array.isArray(rows) ? rows[0] ?? null : null;
+        },
+        { ttlSeconds: 5, jitterSeconds: 2 }
+      );
+      recordApiLatency(performance.now() - reqStart, false);
+      sendJson(
+        res,
+        200,
+        gameType === 'tug' ? { room: found } : { row: found },
+        finishHeaders({ 'X-Cache': source })
+      );
       return true;
     }
 
     // GET /api/admin/overview
     if (req.method === 'GET' && path === '/api/admin/overview') {
-      const store = await loadUnifiedStore();
-      const members = buildMemberSummaries(store.scores, store.answers);
-      const topByGame = {};
-      for (const gameId of VALID_GAMES) {
-        const best = store.scores
-          .filter((s) => s.gameId === gameId)
-          .sort((a, b) => b.score - a.score)[0];
-        topByGame[gameId] = best ?? null;
-      }
-
-      sendJson(res, 200, {
-        storage: usingSupabase ? 'supabase' : 'local',
-        members,
-        scores: [...store.scores].sort((a, b) => b.recordedAt - a.recordedAt),
-        answers: [...store.answers].sort((a, b) => b.submittedAt - a.submittedAt),
-        topByGame,
-        liveAssessments: store.liveAssessments ?? [],
-        customQuestions: {
-          sat_challenge: store.customQuestions.sat_challenge
-            ? {
-                fileName: store.customQuestions.sat_challenge.fileName,
-                uploadedAt: store.customQuestions.sat_challenge.uploadedAt,
-                count: store.customQuestions.sat_challenge.questions.length,
-                questions: store.customQuestions.sat_challenge.questions,
-                answerKey: store.customQuestions.sat_challenge.answerKey,
-              }
-            : null,
-          bird_strike: store.customQuestions.bird_strike
-            ? {
-                fileName: store.customQuestions.bird_strike.fileName,
-                uploadedAt: store.customQuestions.bird_strike.uploadedAt,
-                count: store.customQuestions.bird_strike.questions.length,
-                questions: store.customQuestions.bird_strike.questions,
-                answerKey: store.customQuestions.bird_strike.answerKey,
-              }
-            : null,
+      const { value: payload, source } = await getOrSetCache(
+        'sat:admin:overview',
+        async () => {
+          const store = await loadUnifiedStore();
+          const members = buildMemberSummaries(store.scores, store.answers);
+          const topByGame = {};
+          for (const gameId of VALID_GAMES) {
+            const best = store.scores
+              .filter((s) => s.gameId === gameId)
+              .sort((a, b) => b.score - a.score)[0];
+            topByGame[gameId] = best ?? null;
+          }
+          return {
+            storage: usingSupabase ? 'supabase' : 'local',
+            members,
+            scores: [...store.scores].sort((a, b) => b.recordedAt - a.recordedAt),
+            answers: [...store.answers].sort((a, b) => b.submittedAt - a.submittedAt),
+            topByGame,
+            liveAssessments: store.liveAssessments ?? [],
+            customQuestions: {
+              sat_challenge: store.customQuestions.sat_challenge
+                ? {
+                    fileName: store.customQuestions.sat_challenge.fileName,
+                    uploadedAt: store.customQuestions.sat_challenge.uploadedAt,
+                    count: store.customQuestions.sat_challenge.questions.length,
+                    questions: store.customQuestions.sat_challenge.questions,
+                    answerKey: store.customQuestions.sat_challenge.answerKey,
+                  }
+                : null,
+              bird_strike: store.customQuestions.bird_strike
+                ? {
+                    fileName: store.customQuestions.bird_strike.fileName,
+                    uploadedAt: store.customQuestions.bird_strike.uploadedAt,
+                    count: store.customQuestions.bird_strike.questions.length,
+                    questions: store.customQuestions.bird_strike.questions,
+                    answerKey: store.customQuestions.bird_strike.answerKey,
+                  }
+                : null,
+            },
+          };
         },
-      });
+        { ttlSeconds: 10, jitterSeconds: 3 }
+      );
+
+      recordApiLatency(performance.now() - reqStart, false);
+      sendJson(res, 200, payload, finishHeaders({ 'X-Cache': source }));
       return true;
     }
 
@@ -860,14 +1069,25 @@ export async function handleApiRequest(req, res) {
         saveLocalStore(store);
       }
 
-      sendJson(res, 200, {
-        ok: true,
-        targetGame,
-        fileName,
-        count: sanitizedQuestions.length,
-        questions: sanitizedQuestions,
-        answerKey: sanitizedAnswerKey,
-      });
+      for (const gid of targets) {
+        await bumpQuestionBankVersion(gid);
+      }
+      await invalidateCache(['sat:games:summary', 'sat:admin:overview']);
+
+      recordApiLatency(performance.now() - reqStart, false);
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          targetGame,
+          fileName,
+          count: sanitizedQuestions.length,
+          questions: sanitizedQuestions,
+          answerKey: sanitizedAnswerKey,
+        },
+        finishHeaders()
+      );
       return true;
     }
 
@@ -892,14 +1112,26 @@ export async function handleApiRequest(req, res) {
         }
         saveLocalStore(store);
       }
-      sendJson(res, 200, { ok: true, cleared: targetGame });
+      for (const gid of targets) {
+        await bumpQuestionBankVersion(gid);
+      }
+      await invalidateCache(['sat:games:summary', 'sat:admin:overview']);
+      recordApiLatency(performance.now() - reqStart, false);
+      sendJson(res, 200, { ok: true, cleared: targetGame }, finishHeaders());
       return true;
     }
 
-    sendJson(res, 404, { error: `API route not found: ${req.method} ${path}` });
+    recordApiLatency(performance.now() - reqStart, true);
+    sendJson(res, 404, { error: `API route not found: ${req.method} ${path}` }, finishHeaders());
     return true;
   } catch (err) {
-    sendJson(res, 500, { error: err instanceof Error ? err.message : 'Internal server error' });
+    recordApiLatency(performance.now() - reqStart, true);
+    sendJson(
+      res,
+      500,
+      { error: err instanceof Error ? err.message : 'Internal server error' },
+      finishHeaders()
+    );
     return true;
   }
 }

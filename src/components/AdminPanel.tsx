@@ -163,8 +163,9 @@ export function AdminPanel({ onBackToDashboard }: AdminPanelProps) {
     };
     const unsub = apiService.subscribeAdminUpdates(scheduleDebouncedRefresh);
     const poll = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void loadOverview();
-    }, 5000);
+    }, 12000);
     return () => {
       unsub();
       window.clearInterval(poll);

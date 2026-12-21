@@ -76,10 +76,12 @@ export function SatMultiplayerLobby({
       });
     };
     const unsub = satRoomService.subscribeRoom(room.roomCode, applyUpdate);
+    const pollDelay = 6000 + Math.floor(Math.random() * 1200);
     const poll = window.setInterval(async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       const fresh = await satRoomService.getRoom(room.roomCode);
       if (fresh) applyUpdate(fresh);
-    }, 2500);
+    }, pollDelay);
     return () => {
       unsub();
       window.clearInterval(poll);

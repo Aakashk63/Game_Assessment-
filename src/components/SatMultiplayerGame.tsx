@@ -89,8 +89,9 @@ export function SatMultiplayerGame({
     const unsub = satRoomService.subscribeRoom(room.roomCode, (updated) => {
       setRoom((prev) => reconcileSatRoom(prev, updated));
     });
-    const pollDelay = 3500 + Math.floor(Math.random() * 800);
+    const pollDelay = 8000 + Math.floor(Math.random() * 2000);
     const poll = window.setInterval(async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       const fresh = await satRoomService.getRoom(room.roomCode);
       if (!fresh) return;
       setRoom((prev) => reconcileSatRoom(prev, fresh));
