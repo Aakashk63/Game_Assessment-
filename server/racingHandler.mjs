@@ -1696,8 +1696,12 @@ export async function handleRacingRequest(req, res, helpers) {
           ? 'final_drive'
           : 'driving';
     } else {
-      // Wrong answer -> Vehicle Breakdown! Do NOT advance question index!
+      // Wrong answer -> Vehicle Breakdown, and advance past this question so the next question comes after repair!
+      if (!completedIds.includes(expectedQId)) {
+        completedIds.push(expectedQId);
+      }
       sess.wrongAttempts += 1;
+      sess.currentQuestionIndex += 1;
       sess.phase = 'breakdown';
       sess.questionPhaseStartedAtMs = null;
       if (store.vehicles[roomCode]?.[playerId]) {
@@ -1750,7 +1754,10 @@ export async function handleRacingRequest(req, res, helpers) {
 
     const now = Date.now();
     sess.repairCount += 1;
-    sess.phase = 'driving';
+    sess.phase =
+      sess.currentQuestionIndex >= sess.assignedQuestionIds.length
+        ? 'final_drive'
+        : 'driving';
     sess.driveDurationSeconds = REPAIR_DRIVE_SECONDS;
     sess.driveStartedAtMs = now;
     sess.driveDeadlineAtMs = now + REPAIR_DRIVE_SECONDS * 1000;
@@ -1801,9 +1808,9 @@ export async function handleRacingRequest(req, res, helpers) {
       return true;
     }
 
-    if (sess.correctCount < sess.assignedQuestionIds.length) {
+    if (sess.currentQuestionIndex < sess.assignedQuestionIds.length) {
       sendJson(res, 400, {
-        error: `Answer all ${sess.assignedQuestionIds.length} System Design questions correctly before finishing (${sess.correctCount}/${sess.assignedQuestionIds.length}).`,
+        error: `Answer all ${sess.assignedQuestionIds.length} System Design questions before finishing (${sess.currentQuestionIndex}/${sess.assignedQuestionIds.length}).`,
       });
       return true;
     }
