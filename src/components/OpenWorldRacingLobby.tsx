@@ -68,6 +68,7 @@ export const OpenWorldRacingLobby: React.FC<OpenWorldRacingLobbyProps> = ({
   const onEnterRaceRef = useRef(onEnterRace);
   const selectedCarRef = useRef(selectedCar);
   const selectedColorRef = useRef(selectedColor);
+  const realtimeRef = useRef<ReturnType<typeof racingService.subscribeRealtimeRoom> | null>(null);
   onEnterRaceRef.current = onEnterRace;
   selectedCarRef.current = selectedCar;
   selectedColorRef.current = selectedColor;
@@ -101,20 +102,22 @@ export const OpenWorldRacingLobby: React.FC<OpenWorldRacingLobbyProps> = ({
         }).catch(() => {});
       },
     });
+    realtimeRef.current = sub;
 
     const poll = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      if (sub.isRealtimeSubscribed() || pollInFlight) return;
+      if (pollInFlight) return;
       pollInFlight = true;
       void racingService.getRoomState(room.roomCode, session.playerId).then((res) => {
         applyLobbyRoom(res.room, res.session);
       }).catch(() => {}).finally(() => {
         pollInFlight = false;
       });
-    }, 2000);
+    }, 3000);
 
     return () => {
       sub.unsubscribe();
+      realtimeRef.current = null;
       window.clearInterval(poll);
     };
   }, [room?.roomCode, session.playerId]);
@@ -134,6 +137,7 @@ export const OpenWorldRacingLobby: React.FC<OpenWorldRacingLobbyProps> = ({
           isReady: me?.isReady ?? true,
         });
         setRoom(res.room);
+        realtimeRef.current?.broadcastRoomEvent();
       } catch {
         // ignore transient errors
       }
@@ -153,6 +157,7 @@ export const OpenWorldRacingLobby: React.FC<OpenWorldRacingLobbyProps> = ({
           isReady: me?.isReady ?? true,
         });
         setRoom(res.room);
+        realtimeRef.current?.broadcastRoomEvent();
       } catch {
         // ignore
       }
@@ -198,6 +203,7 @@ export const OpenWorldRacingLobby: React.FC<OpenWorldRacingLobbyProps> = ({
       });
       // Immediately ready-up or let user toggle Ready inside lobby
       setRoom(res.room);
+      realtimeRef.current?.broadcastRoomEvent();
       if (res.room.status === 'racing' || res.room.status === 'completed') {
         onEnterRace(res.room, res.session, selectedCar, selectedColor);
       }
@@ -223,6 +229,7 @@ export const OpenWorldRacingLobby: React.FC<OpenWorldRacingLobbyProps> = ({
         isReady: nextReady,
       });
       setRoom(res.room);
+      realtimeRef.current?.broadcastRoomEvent();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update readiness.');
     } finally {
@@ -265,6 +272,7 @@ export const OpenWorldRacingLobby: React.FC<OpenWorldRacingLobbyProps> = ({
         roomCode: room.roomCode,
         playerId: session.playerId,
       });
+      realtimeRef.current?.broadcastRoomEvent();
       onEnterRace(res.room, res.session, selectedCar, selectedColor);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to start race.');
