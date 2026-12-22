@@ -9,6 +9,7 @@ import {
   normalizeSystemDesignCategory,
   parseUploadedWordPuzzleFile,
 } from './wordPuzzleFileParser.mjs';
+import { getCache, setCache } from './cacheUtils.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -443,6 +444,10 @@ export async function handleWordPuzzleRequest(req, res, helpers) {
       const store = loadStore();
       store.settings.timerSeconds = rawTimer;
       saveStore(store);
+    await setCache(`wp:sess:${sessionId}`, {
+      session,
+      responses: store.responses[sessionId] || {},
+    }, 3600, 60);
       sendJson(res, 200, { timerSeconds: rawTimer, storage: 'local' });
       return true;
     }
@@ -498,6 +503,10 @@ export async function handleWordPuzzleRequest(req, res, helpers) {
       store.nextQuestionId += 1;
       store.questions.push(created);
       saveStore(store);
+    await setCache(`wp:sess:${sessionId}`, {
+      session,
+      responses: store.responses[sessionId] || {},
+    }, 3600, 60);
       sendJson(res, 201, { question: created, storage: 'local' });
       return true;
     }
@@ -531,6 +540,10 @@ export async function handleWordPuzzleRequest(req, res, helpers) {
         found.isActive = Boolean(body.isActive);
         found.updatedAt = new Date().toISOString();
         saveStore(store);
+    await setCache(`wp:sess:${sessionId}`, {
+      session,
+      responses: store.responses[sessionId] || {},
+    }, 3600, 60);
         sendJson(res, 200, { question: found, storage: 'local' });
         return true;
       }
@@ -578,6 +591,10 @@ export async function handleWordPuzzleRequest(req, res, helpers) {
         updatedAt: new Date().toISOString(),
       };
       saveStore(store);
+    await setCache(`wp:sess:${sessionId}`, {
+      session,
+      responses: store.responses[sessionId] || {},
+    }, 3600, 60);
       sendJson(res, 200, { question: store.questions[idx], storage: 'local' });
       return true;
     }
@@ -605,6 +622,10 @@ export async function handleWordPuzzleRequest(req, res, helpers) {
         return true;
       }
       saveStore(store);
+    await setCache(`wp:sess:${sessionId}`, {
+      session,
+      responses: store.responses[sessionId] || {},
+    }, 3600, 60);
       sendJson(res, 200, { deleted: true, id });
       return true;
     }
@@ -700,6 +721,10 @@ export async function handleWordPuzzleRequest(req, res, helpers) {
       }
 
       saveStore(store);
+    await setCache(`wp:sess:${sessionId}`, {
+      session,
+      responses: store.responses[sessionId] || {},
+    }, 3600, 60);
       sendJson(res, 200, {
         inserted,
         duplicates,
@@ -774,6 +799,10 @@ export async function handleWordPuzzleRequest(req, res, helpers) {
       store.sessions[sessionId] = session;
       store.responses[sessionId] = store.responses[sessionId] || {};
       saveStore(store);
+    await setCache(`wp:sess:${sessionId}`, {
+      session,
+      responses: store.responses[sessionId] || {},
+    }, 3600, 60);
     }
 
     const sessionResponses = Object.values(store.responses[sessionId] || {});
@@ -782,6 +811,11 @@ export async function handleWordPuzzleRequest(req, res, helpers) {
       .map((qid) => store.questions.find((q) => q.id === qid))
       .filter(Boolean)
       .map((q) => sanitizeQuestionForStudent(q, session.revealedIndices[String(q.id)] ?? 0));
+
+    await setCache(`wp:sess:${session.sessionId}`, {
+      session,
+      responses: store.responses[session.sessionId] || {},
+    }, 3600, 60);
 
     sendJson(res, 200, {
       sessionId: session.sessionId,
@@ -828,6 +862,15 @@ export async function handleWordPuzzleRequest(req, res, helpers) {
     }
 
     const store = loadStore();
+    if (!store.sessions[sessionId]) {
+      const cached = await getCache(`wp:sess:${sessionId}`);
+      if (cached && typeof cached === 'object' && cached.session) {
+        store.sessions[sessionId] = cached.session;
+        if (cached.responses && typeof cached.responses === 'object') {
+          store.responses[sessionId] = cached.responses;
+        }
+      }
+    }
     const session = store.sessions[sessionId];
     if (!session || !session.questionIds.includes(questionId)) {
       sendJson(res, 404, { error: 'Session or question not found.' });
@@ -902,6 +945,10 @@ export async function handleWordPuzzleRequest(req, res, helpers) {
       session.completedAt = summary.completedAt;
     }
     saveStore(store);
+    await setCache(`wp:sess:${sessionId}`, {
+      session,
+      responses: store.responses[sessionId] || {},
+    }, 3600, 60);
 
     sendJson(res, 200, {
       alreadyFinalized: false,
