@@ -1061,11 +1061,12 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
           entry.simPos.set(rv.posX, packetY, rv.posZ);
         }
 
-        // Continuous velocity integration between packets (immune to clock skew; capped at 320ms coast)
+        // Continuous velocity integration between packets (immune to clock skew; capped at 450ms coast with gentle damping)
         const sincePacketMs = perfNow - entry.lastPacketAtPerf;
-        if (sincePacketMs < 320 && (Math.abs(entry.velX) > 0.05 || Math.abs(entry.velZ) > 0.05)) {
-          entry.simPos.x += entry.velX * dt;
-          entry.simPos.z += entry.velZ * dt;
+        if (sincePacketMs < 450 && (Math.abs(entry.velX) > 0.05 || Math.abs(entry.velZ) > 0.05)) {
+          const damp = sincePacketMs > 200 ? 0.96 : 1;
+          entry.simPos.x += entry.velX * dt * damp;
+          entry.simPos.z += entry.velZ * dt * damp;
         }
 
         let predX = entry.simPos.x;
@@ -1093,8 +1094,8 @@ export const OpenWorldRacing3D: React.FC<OpenWorldRacing3DProps> = ({
         entry.targetPos.copy(entry.simPos);
         entry.targetQuat.setFromEuler(new THREE.Euler(0, entry.telemetry.rotY, 0, 'YXZ'));
 
-        entry.rig.root.position.lerp(entry.targetPos, Math.min(1, dt * 11));
-        entry.rig.root.quaternion.slerp(entry.targetQuat, Math.min(1, dt * 12));
+        entry.rig.root.position.lerp(entry.targetPos, Math.min(1, dt * 16));
+        entry.rig.root.quaternion.slerp(entry.targetQuat, Math.min(1, dt * 16));
 
         // Maintain physical Cannon kinematic body when opponent is within 95m so cars collide instead of overlapping
         const distSqToMe =
