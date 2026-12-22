@@ -1043,7 +1043,12 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
       {activePhase === 'question' &&
         raceSession?.currentQuestion &&
         !isRacingQuestionCompleted(raceSession, raceSession.currentQuestion.id) && (
-        <div className="absolute inset-0 z-30 bg-slate-950/86 flex items-center justify-center p-4" data-testid="owr-question-modal">
+        <div
+          className="absolute inset-0 z-30 bg-slate-950/86 flex items-center justify-center p-4"
+          data-testid="owr-question-modal"
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+        >
           <div className="w-full max-w-2xl bg-slate-900 border border-slate-700 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
