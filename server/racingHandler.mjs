@@ -1723,7 +1723,6 @@ export async function handleRacingRequest(req, res, helpers) {
     saveStore(store);
     await syncRoomSnapshotToRedis(store, roomCode);
     recordRoomActivity(roomCode);
-    recordTransitionLatency(performance.now() - transitionStartMs);
     sendJson(res, 200, {
       repaired: true,
       nextDriveSeconds: REPAIR_DRIVE_SECONDS,
