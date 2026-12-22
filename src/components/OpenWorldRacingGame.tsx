@@ -1048,9 +1048,6 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
                 <span className="px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/40 text-indigo-300 text-xs font-black uppercase">
                   Question {(raceSession.currentQuestionIndex ?? 0) + 1} of {raceSession.totalQuestions}
                 </span>
-                <span className="px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 text-[11px] font-bold">
-                  {raceSession.currentQuestion.category}
-                </span>
               </div>
               <span className="px-3 py-1 rounded-full bg-amber-500/20 text-amber-300 text-xs font-black">
                 +{raceSession.currentQuestion.points} pts · {raceSession.currentQuestion.difficulty}
