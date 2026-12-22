@@ -130,6 +130,7 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
   const phaseAdvancingRef = useRef(false);
   const completingEndpointRef = useRef(false);
   const realtimeRef = useRef<ReturnType<typeof racingService.subscribeRealtimeRoom> | null>(null);
+  const lastRtBroadcastAtRef = useRef<number>(0);
   const lastHttpTelemetryAtRef = useRef<number>(0);
   const liveVehiclesMapRef = useRef<Record<string, RacingVehicleTelemetry>>({});
   const remoteListRef = useRef<RacingVehicleTelemetry[]>([]);
@@ -435,7 +436,8 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
       const playerCount = room.players.length;
       const now = Date.now();
       const rtIntervalMs = playerCount >= 30 ? 110 : playerCount >= 15 ? 75 : 40;
-      if (now - (myTelemetryRef.current.updatedAt || 0) >= rtIntervalMs || t.speedKmh < 2) {
+      if (now - lastRtBroadcastAtRef.current >= rtIntervalMs) {
+        lastRtBroadcastAtRef.current = now;
         realtimeRef.current?.broadcastTelemetry(full);
       }
 
@@ -773,7 +775,7 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
           <div className="px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/30 text-center">
             <p className="text-[9px] font-black uppercase text-emerald-300">Questions</p>
             <p className="text-sm font-black text-white" data-testid="owr-hud-progress">
-              {raceSession?.correctCount ?? 0} / {raceSession?.totalQuestions ?? room.questionCount}
+              {Math.min(raceSession?.totalQuestions ?? room.questionCount, raceSession?.currentQuestionIndex ?? 0)} / {raceSession?.totalQuestions ?? room.questionCount}
             </p>
           </div>
 
