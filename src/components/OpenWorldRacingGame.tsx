@@ -134,6 +134,7 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
   const liveVehiclesMapRef = useRef<Record<string, RacingVehicleTelemetry>>({});
   const remoteListRef = useRef<RacingVehicleTelemetry[]>([]);
   const lastUiSyncAtRef = useRef<number>(0);
+  const lastRoomSyncAtRef = useRef<number>(0);
   const roomRef = useRef(room);
   const sessionRef = useRef(raceSession);
   roomRef.current = room;
@@ -184,11 +185,13 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
   );
 
   const applyRoomUpdate = useCallback((incoming: RacingRoomState) => {
+    lastRoomSyncAtRef.current = Date.now();
     setRoom((prev) => reconcileRacingRoom(prev, incoming));
   }, []);
 
   const applySessionUpdate = useCallback((incoming: RacingSessionState | null) => {
     if (!incoming) return;
+    lastRoomSyncAtRef.current = Date.now();
     setRaceSession((prev) => reconcileRacingSession(prev, incoming));
   }, []);
 
@@ -249,7 +252,7 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
     let pollInFlight = false;
     const statePoll = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      if (sub.isRealtimeSubscribed() && Date.now() - lastUiSyncAtRef.current < 4000) return;
+      if (sub.isRealtimeSubscribed() && Date.now() - lastRoomSyncAtRef.current < 5000) return;
       if (pollInFlight) return;
       pollInFlight = true;
       void syncFromServer().finally(() => {
@@ -436,8 +439,15 @@ export const OpenWorldRacingGame: React.FC<OpenWorldRacingGameProps> = ({
         realtimeRef.current?.broadcastTelemetry(full);
       }
 
-      // Persist / relay telemetry via HTTP fallback with adaptive cadence for 50-player rooms
-      const httpIntervalMs = playerCount >= 30 ? 450 : playerCount >= 15 ? 320 : 220;
+      // Persist / relay telemetry via HTTP fallback only when Realtime is down, or at low 1.5s cadence
+      const rtHealthy = Boolean(realtimeRef.current?.isRealtimeSubscribed());
+      const httpIntervalMs = rtHealthy
+        ? 1500
+        : playerCount >= 30
+          ? 550
+          : playerCount >= 15
+            ? 400
+            : 300;
       if (now - lastHttpTelemetryAtRef.current >= httpIntervalMs) {
         lastHttpTelemetryAtRef.current = now;
         void racingService

@@ -306,51 +306,85 @@ function saveStore(store, skipDiskFlush = false) {
   }
 }
 
-async function syncRoomSnapshotToRedis(store, roomCode) {
+async function syncRoomSnapshotToRedis(store, roomCode, onlyPlayerId = null) {
   const room = store.rooms[roomCode];
   if (!room) return;
-  const sessions = {};
+  const ops = [
+    setCache(`owr:room:${roomCode}`, room, RACING_REDIS_TTL_SECONDS, 60),
+  ];
   for (const p of room.players) {
+    if (onlyPlayerId && p.playerId !== onlyPlayerId) continue;
     const key = `${roomCode}::${p.playerId}`;
-    if (store.sessions[key]) sessions[key] = store.sessions[key];
-  }
-  const answers = {};
-  for (const [ak, av] of Object.entries(store.answers)) {
-    if (ak.includes(`r_sess_${roomCode}_`)) answers[ak] = av;
-  }
-  await setCache(`owr:room:${roomCode}`, { room, sessions, answers }, RACING_REDIS_TTL_SECONDS, 60);
-}
-
-async function hydrateRoomFromRedis(store, roomCode) {
-  if (!roomCode || roomCode.length !== 6) return store.rooms[roomCode] || null;
-  const remote = await getCache(`owr:room:${roomCode}`);
-  if (!remote || typeof remote !== 'object' || !remote.room) {
-    return store.rooms[roomCode] || null;
-  }
-  const localRoom = store.rooms[roomCode];
-  const remoteVer = Number(remote.room.stateVersion || 0);
-  const localVer = Number(localRoom?.stateVersion || 0);
-  if (!localRoom || remoteVer > localVer || (remoteVer === localVer && Number(remote.room.updatedAtMs || 0) > Number(localRoom.updatedAtMs || 0))) {
-    store.rooms[roomCode] = remote.room;
-  }
-  if (remote.sessions && typeof remote.sessions === 'object') {
-    for (const [sk, rs] of Object.entries(remote.sessions)) {
-      const ls = store.sessions[sk];
-      const rsv = Number(rs?.stateVersion || 0);
-      const lsv = Number(ls?.stateVersion || 0);
-      if (!ls || rsv > lsv || (rsv === lsv && Number(rs?.correctCount || 0) > Number(ls?.correctCount || 0))) {
-        const mergedCompleted = Array.from(
-          new Set([...(Array.isArray(ls?.completedQuestionIds) ? ls.completedQuestionIds : []), ...(Array.isArray(rs?.completedQuestionIds) ? rs.completedQuestionIds : [])]),
-        );
-        store.sessions[sk] = { ...rs, completedQuestionIds: mergedCompleted };
+    const sess = store.sessions[key];
+    if (sess) {
+      const answers = {};
+      for (const [ak, av] of Object.entries(store.answers)) {
+        if (ak.startsWith(`${sess.sessionId}::`)) answers[ak] = av;
       }
+      ops.push(
+        setCache(`owr:sess:${roomCode}:${p.playerId}`, { sess, answers }, RACING_REDIS_TTL_SECONDS, 60),
+      );
     }
   }
-  if (remote.answers && typeof remote.answers === 'object') {
-    for (const [ak, ra] of Object.entries(remote.answers)) {
-      if (!Array.isArray(ra)) continue;
-      const la = Array.isArray(store.answers[ak]) ? store.answers[ak] : [];
-      if (ra.length > la.length) store.answers[ak] = ra;
+  await Promise.all(ops);
+}
+
+async function hydrateRoomFromRedis(store, roomCode, targetPlayerId = null) {
+  if (!roomCode || roomCode.length !== 6) return store.rooms[roomCode] || null;
+  const remoteRoom = await getCache(`owr:room:${roomCode}`);
+  if (remoteRoom && typeof remoteRoom === 'object' && remoteRoom.roomCode) {
+    const localRoom = store.rooms[roomCode];
+    const remoteVer = Number(remoteRoom.stateVersion || 0);
+    const localVer = Number(localRoom?.stateVersion || 0);
+    if (
+      !localRoom ||
+      remoteVer > localVer ||
+      (remoteVer === localVer && Number(remoteRoom.updatedAtMs || 0) > Number(localRoom.updatedAtMs || 0))
+    ) {
+      store.rooms[roomCode] = remoteRoom;
+    }
+  }
+
+  const room = store.rooms[roomCode];
+  if (!room) return null;
+
+  const playerIdsToLoad = targetPlayerId
+    ? [targetPlayerId]
+    : room.players.map((p) => p.playerId);
+
+  const sessResults = await Promise.all(
+    playerIdsToLoad.map(async (pid) => ({
+      pid,
+      data: await getCache(`owr:sess:${roomCode}:${pid}`),
+    })),
+  );
+
+  for (const { pid, data } of sessResults) {
+    if (!data || typeof data !== 'object' || !data.sess) continue;
+    const sk = `${roomCode}::${pid}`;
+    const rs = data.sess;
+    const ls = store.sessions[sk];
+    const rsv = Number(rs?.stateVersion || 0);
+    const lsv = Number(ls?.stateVersion || 0);
+    if (
+      !ls ||
+      rsv > lsv ||
+      (rsv === lsv && Number(rs?.correctCount || 0) > Number(ls?.correctCount || 0))
+    ) {
+      const mergedCompleted = Array.from(
+        new Set([
+          ...(Array.isArray(ls?.completedQuestionIds) ? ls.completedQuestionIds : []),
+          ...(Array.isArray(rs?.completedQuestionIds) ? rs.completedQuestionIds : []),
+        ]),
+      );
+      store.sessions[sk] = { ...rs, completedQuestionIds: mergedCompleted };
+    }
+    if (data.answers && typeof data.answers === 'object') {
+      for (const [ak, ra] of Object.entries(data.answers)) {
+        if (!Array.isArray(ra)) continue;
+        const la = Array.isArray(store.answers[ak]) ? store.answers[ak] : [];
+        if (ra.length > la.length) store.answers[ak] = ra;
+      }
     }
   }
   return store.rooms[roomCode] || null;
@@ -1076,6 +1110,7 @@ export async function handleRacingRequest(req, res, helpers) {
     const roomCode = String(body.roomCode || '').trim();
     const playerId = String(body.playerId || '').trim();
     const store = loadStore();
+    await hydrateRoomFromRedis(store, roomCode, playerId);
     const room = store.rooms[roomCode];
     if (!room) {
       sendJson(res, 404, { error: 'Room not found.' });
@@ -1111,6 +1146,7 @@ export async function handleRacingRequest(req, res, helpers) {
     const roomCode = String(body.roomCode || '').trim();
     const playerId = String(body.playerId || '').trim();
     const store = loadStore();
+    await hydrateRoomFromRedis(store, roomCode, playerId);
     const room = store.rooms[roomCode];
     if (!room) {
       sendJson(res, 404, { error: 'Room not found.' });
@@ -1140,8 +1176,10 @@ export async function handleRacingRequest(req, res, helpers) {
     if (['day', 'sunset', 'night', 'clear', 'rain', 'dynamic'].includes(body.weatherMode)) {
       room.weatherMode = body.weatherMode;
     }
+    room.stateVersion = Number(room.stateVersion || 1) + 1;
     room.updatedAtMs = Date.now();
     saveStore(store);
+    await syncRoomSnapshotToRedis(store, roomCode);
     sendJson(res, 200, { room: hydrateRoomForClient(store, room) });
     return true;
   }
@@ -1151,6 +1189,7 @@ export async function handleRacingRequest(req, res, helpers) {
     const roomCode = String(body.roomCode || '').trim();
     const playerId = String(body.playerId || '').trim();
     const store = loadStore();
+    await hydrateRoomFromRedis(store, roomCode);
     const room = store.rooms[roomCode];
     if (!room) {
       sendJson(res, 404, { error: 'Room not found.' });
@@ -1389,6 +1428,9 @@ export async function handleRacingRequest(req, res, helpers) {
     const roomCode = String(body.roomCode || '').trim();
     const playerId = String(body.playerId || '').trim();
     const store = loadStore();
+    if (!store.rooms[roomCode]) {
+      await hydrateRoomFromRedis(store, roomCode, playerId);
+    }
     const room = store.rooms[roomCode];
     if (!room) {
       sendJson(res, 404, { error: 'Room not found.' });
@@ -1521,7 +1563,7 @@ export async function handleRacingRequest(req, res, helpers) {
     room.stateVersion = Number(room.stateVersion || 1) + 1;
     room.updatedAtMs = now;
     saveStore(store);
-    await syncRoomSnapshotToRedis(store, roomCode);
+    await syncRoomSnapshotToRedis(store, roomCode, playerId);
     recordRoomActivity(roomCode);
     if (isNewRoomTransition) {
       recordTransitionLatency(performance.now() - transitionStartMs);
@@ -1669,7 +1711,7 @@ export async function handleRacingRequest(req, res, helpers) {
     room.stateVersion = Number(room.stateVersion || 1) + 1;
     room.updatedAtMs = now;
     saveStore(store);
-    await syncRoomSnapshotToRedis(store, roomCode);
+    await syncRoomSnapshotToRedis(store, roomCode, playerId);
     recordRoomActivity(roomCode);
     recordAnswerSubmission(isCorrect);
 
@@ -1690,6 +1732,7 @@ export async function handleRacingRequest(req, res, helpers) {
     const roomCode = String(body.roomCode || '').trim();
     const playerId = String(body.playerId || '').trim();
     const store = loadStore();
+    await hydrateRoomFromRedis(store, roomCode, playerId);
     const room = store.rooms[roomCode];
     const sess = store.sessions[`${roomCode}::${playerId}`];
     if (!room || !sess) {
@@ -1721,7 +1764,7 @@ export async function handleRacingRequest(req, res, helpers) {
     room.stateVersion = Number(room.stateVersion || 1) + 1;
     room.updatedAtMs = now;
     saveStore(store);
-    await syncRoomSnapshotToRedis(store, roomCode);
+    await syncRoomSnapshotToRedis(store, roomCode, playerId);
     recordRoomActivity(roomCode);
     sendJson(res, 200, {
       repaired: true,
@@ -1741,6 +1784,7 @@ export async function handleRacingRequest(req, res, helpers) {
     const posZ = Number(body.posZ ?? NaN);
 
     const store = loadStore();
+    await hydrateRoomFromRedis(store, roomCode, playerId);
     const room = store.rooms[roomCode];
     const sess = store.sessions[`${roomCode}::${playerId}`];
     if (!room || !sess) {
@@ -1808,9 +1852,8 @@ export async function handleRacingRequest(req, res, helpers) {
     room.stateVersion = Number(room.stateVersion || 1) + 1;
     room.updatedAtMs = now;
     saveStore(store);
-    await syncRoomSnapshotToRedis(store, roomCode);
+    await syncRoomSnapshotToRedis(store, roomCode, playerId);
     recordRoomActivity(roomCode);
-    recordAnswerSubmission(isCorrect);
 
     sendJson(res, 200, {
       completed: true,
